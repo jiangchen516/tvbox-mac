@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-12-27 ｜ 分支：`main` ｜ 版本：0.4.0 ｜ 测试：146/146
+> 更新时间：2026-12-27 ｜ 分支：`main` ｜ 版本：0.4.0 ｜ 测试：149/149
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -34,7 +34,7 @@ e4dda5d feat(release): v0.3.0 with changelog and tag-driven release workflow
 
 ```bash
 bash scripts/setup.sh            # 默认：装齐 SDK/AVD/Bridge + 构建 + 打包
-bash scripts/setup.sh --test     # 额外跑 146 个单测
+bash scripts/setup.sh --test     # 额外跑 149 个单测
 bash scripts/setup.sh --run      # 构建后直接运行
 bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 ```
@@ -52,7 +52,7 @@ bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 
 ```bash
 swift build -c release
-swift test                                   # 146 tests
+swift test                                   # 149 tests
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 ```
 
@@ -98,11 +98,18 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 - 首页豆瓣五排：正在热映（`cover.url`）、热门剧集、综艺、动漫、Top250；点海报全站搜索。
 - 全站搜索：只搜 `searchable=1`、并发 6、单站 12s、流式追加、按标题相关性过滤（过滤荐影等无关源）。
 - Spider 搜索兼容：三参/两参 × quick 四种重载依次尝试；空结果按“没搜到”显示。
-- 源不可用提示（2026-12-27）：`csp_` 源 categories/detail 返回空数据时提示「源不可用：接口返回空数据（源可能已失效、
+- 源不可用提示（2026-12-27）：`csp_` 源 categories/detail 返回空数据时提示「源不可用（源可能已失效、
   站点接口与当前配置不匹配或缺少 ext 配置）」——jar 真缺类时 Bridge 返回 ok=false "class not found"（走错误路径），
   ok=true + 空数据是源侧问题，不再误导用户查 jar；全站搜索/海报搜索的单站失败/超时在结果区汇总
   「N 个源不可用或超时」（悬停看每站原因，取消不计）；详情页接口失败透出原因 + 可重试；
   浏览页无数据给明确空态。另修复两个空白屏：重点当前分类、清除搜索后。
+- Bridge 错误去技术化（2026-12-27）：`friendlyBridgeError` 把原始 Bridge 错误包装成可行动中文——
+  class not found →「源的接口类缺失（jar 与站点配置不匹配）」；DNS/连接特征 →「模拟器网络异常」；
+  泛化 Java 异常（Exception/Error:）→「源内部错误（spider 执行崩溃）」；其余原样。判定顺序：类缺失 →
+  网络特征 → 泛化 Exception → 原样（UnknownHostException 含 "Exception" 但是网络问题，顺序不能反）。
+  枚举 errorDescription 不再叠加「Android Dex Bridge 错误:」前缀；空数据消息去掉 operation/api/jar 调试后缀
+  （细节在 PlayerLog `Bridge← … 空数据` 行）；noteNetworkFailure 仍拿原文识别 DNS 签名（连续 3 次自动重启运行时）。
+  浏览页已移除「错误」模态弹窗：错误显示在内容区 +「重试」按钮，翻页失败在网格底部低调提示。
 - 播放器：
   - 单击视频画面暂停/播放（激活点击、标题栏、控制条不触发）；
   - 暂停时显示 ⏸ 已暂停（仅用户暂停后）；

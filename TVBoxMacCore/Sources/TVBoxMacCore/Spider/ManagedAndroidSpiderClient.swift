@@ -10,9 +10,11 @@ public enum ManagedAndroidSpiderError: LocalizedError, Sendable {
         case .runtimeUnavailable:
             return "Android Dex Runtime 不可用"
         case .bridge(let message):
-            return "Android Dex Bridge 错误: \(message)"
+            // 消息本身已是用户可见质量（friendlyBridgeError 包装或自解释中文），
+            // 不再叠加 "Android Dex Bridge 错误:" 之类技术前缀；完整上下文在 PlayerLog
+            return message
         case .invalidResponse(let message):
-            return "Android Dex Bridge 响应无效: \(message)"
+            return message
         }
     }
 }
@@ -122,19 +124,23 @@ public actor ManagedAndroidSpiderClient: VodFetching {
 
     private static func isNoResultError(_ error: Error) -> Bool {
         if case ManagedAndroidSpiderError.invalidResponse(let message) = error {
-            return message.contains("Bridge 返回空数据")
+            // search 的空结果提示固定以「没有找到结果」开头；只有这类「没搜到」
+            // 被吞成空页继续走其他重载，其余错误（格式错/缺数据/崩溃）照常抛出
+            return message.contains("没有找到结果")
         }
         return false
     }
 
+    /// 模拟器网络/DNS 失效类错误特征（noteNetworkFailure 与 friendlyBridgeError 共用）
+    private static let networkFailureSignatures = [
+        "UnknownHostException", "EAI_NODATA", "Unable to resolve host",
+        "End of input at character 0", "Network is unreachable",
+        "Connection refused", "connect timed out", "SocketTimeout"
+    ]
+
     /// 判断是否为“模拟器网络/DNS 失效”类错误；连续 3 次触发一次自动重启。
     private func noteNetworkFailure(_ message: String) {
-        let signatures = [
-            "UnknownHostException", "EAI_NODATA", "Unable to resolve host",
-            "End of input at character 0", "Network is unreachable",
-            "Connection refused", "connect timed out", "SocketTimeout"
-        ]
-        guard signatures.contains(where: { message.localizedCaseInsensitiveContains($0) }) else { return }
+        guard Self.networkFailureSignatures.contains(where: { message.localizedCaseInsensitiveContains($0) }) else { return }
         let now = Date()
         if now.timeIntervalSince(lastNetworkFailureAt) < 120 {
             networkFailureStreak += 1
@@ -147,6 +153,23 @@ public actor ManagedAndroidSpiderClient: VodFetching {
         networkFailureStreak = 0
         runtimeRestartPending = true
         PlayerLog.append("⚠️ 连续 3 次模拟器网络类失败，下一次请求前将重启运行时")
+    }
+
+    /// Bridge 错误原文常是 Java 异常栈或类缺失文本，直接展示给用户是噪声。
+    /// 原始细节已由调用处记入 PlayerLog；UI 只看到可行动的中文结论。
+    /// 判定顺序：类缺失 → 网络特征（含 Exception 字样但不是崩溃）→ 泛化 Java 异常 → 原样。
+    private static func friendlyBridgeError(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("classnotfoundexception") || lower.contains("class not found") {
+            return "源的接口类缺失（jar 与站点配置不匹配），请换源或更新配置"
+        }
+        if networkFailureSignatures.contains(where: { raw.localizedCaseInsensitiveContains($0) }) {
+            return "模拟器网络异常（DNS/连接失败），请稍后重试"
+        }
+        if raw.contains("Exception") || raw.contains("Error:") {
+            return "源内部错误（spider 执行崩溃）：源可能已失效或存在 bug，请换源重试"
+        }
+        return raw
     }
 
     private func resetSpider(site: Site) async {
@@ -371,14 +394,15 @@ public actor ManagedAndroidSpiderClient: VodFetching {
                 throw CancellationError()
             }
             PlayerLog.append("Bridge← \(operation) 传输失败: \(error.localizedDescription)")
+            // noteNetworkFailure 必须拿原文识别 DNS/网络特征；抛给 UI 的才是包装后的
             noteNetworkFailure(error.localizedDescription)
-            throw ManagedAndroidSpiderError.bridge(error.localizedDescription)
+            throw ManagedAndroidSpiderError.bridge(Self.friendlyBridgeError(error.localizedDescription))
         }
         guard response.ok else {
             let message = response.error ?? "未知错误"
             PlayerLog.append("Bridge← \(operation) ok=false error=\(message)")
             noteNetworkFailure(message)
-            throw ManagedAndroidSpiderError.bridge(message)
+            throw ManagedAndroidSpiderError.bridge(Self.friendlyBridgeError(message))
         }
         guard let value = response.data else {
             PlayerLog.append("Bridge← \(operation) 缺少 data")
@@ -403,14 +427,14 @@ public actor ManagedAndroidSpiderClient: VodFetching {
                 } else if operation == "play" {
                     hint = "播放接口没有返回地址（可能是该歌曲/线路失效，或当前 Spider 版本与源不兼容）"
                 } else if site.api.lowercased().hasPrefix("csp_") {
-                    hint = "源「\(site.name)」不可用：接口返回空数据（源可能已失效、站点接口与当前配置不匹配或缺少 ext 配置）。请换源或更新配置后重试"
+                    hint = "源「\(site.name)」不可用（源可能已失效、站点接口与当前配置不匹配或缺少 ext 配置）。请换源或更新配置后重试"
                 } else {
                     hint = "源返回了空数据（可能已失效）"
                 }
                 PlayerLog.append("Bridge← \(operation) 空数据 jar=\(jarDescription.prefix(90)) ext=\(extPreview)")
-                throw ManagedAndroidSpiderError.invalidResponse(
-                    "Bridge 返回空数据：\(hint)（operation=\(operation), site=\(site.name), api=\(site.api), jar=\(jarDescription.prefix(80))）"
-                )
+                // 只抛用户可读的 hint；operation/api/jar 等调试细节上面已进 PlayerLog，
+                // 不再拼进错误消息（搜索回退靠「没有找到结果」识别空结果，见 isNoResultError）
+                throw ManagedAndroidSpiderError.invalidResponse(hint)
             }
             if case .string(let text) = current,
                let data = text.data(using: .utf8),

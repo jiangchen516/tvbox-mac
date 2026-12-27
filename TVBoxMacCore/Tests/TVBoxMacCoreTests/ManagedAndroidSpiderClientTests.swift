@@ -233,7 +233,70 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
             guard case .bridge(let message) = error else {
                 return XCTFail("错误类型不对: \(error)")
             }
-            XCTAssertEqual(message, "class not found")
+            // ok=false "class not found" 包装成可行动的中文结论（jar 与配置不匹配）
+            XCTAssertEqual(message, "源的接口类缺失（jar 与站点配置不匹配），请换源或更新配置")
+        }
+    }
+
+    // ok=false 的 Java 崩溃栈不该原样给用户：原始细节进日志（PlayerLog），
+    // UI 只看到可行动的中文结论。
+    func testJavaCrashBridgeErrorIsFriendlyWrapped() async throws {
+        let transport = FakeDexTransport(response: AndroidDexBridgeResponse(
+            id: "1", ok: false,
+            error: "NullPointerException: Attempt to invoke virtual method 'java.util.List com.github.catvod.spider.merge.F1.yq()' on a null object reference"
+        ))
+        let client = ManagedAndroidSpiderClient(transport: transport)
+        let site = Site(name: "测试", api: "csp_Test", type: 3)
+
+        do {
+            _ = try await client.categories(site: site)
+            XCTFail("应当抛错")
+        } catch let error as ManagedAndroidSpiderError {
+            guard case .bridge(let message) = error else {
+                return XCTFail("错误类型不对: \(error)")
+            }
+            XCTAssertTrue(message.contains("源内部错误"), "message = \(message)")
+            XCTAssertFalse(message.contains("NullPointerException"), "原始崩溃栈不该给用户: \(message)")
+        }
+    }
+
+    // UnknownHostException 含 "Exception"，但它是网络失效不是 spider 崩溃——
+    // 网络特征判定必须先于泛化 Exception 包装（noteNetworkFailure 仍拿原文触发自动重启）。
+    func testNetworkSignatureBridgeErrorGetsNetworkHint() async throws {
+        let transport = FakeDexTransport(response: AndroidDexBridgeResponse(
+            id: "1", ok: false, error: "java.net.UnknownHostException: api.example.com"
+        ))
+        let client = ManagedAndroidSpiderClient(transport: transport)
+        let site = Site(name: "测试", api: "csp_Test", type: 3)
+
+        do {
+            _ = try await client.categories(site: site)
+            XCTFail("应当抛错")
+        } catch let error as ManagedAndroidSpiderError {
+            guard case .bridge(let message) = error else {
+                return XCTFail("错误类型不对: \(error)")
+            }
+            XCTAssertTrue(message.contains("模拟器网络异常"), "message = \(message)")
+            XCTAssertFalse(message.contains("spider 执行崩溃"), "网络失效不该误报为崩溃: \(message)")
+        }
+    }
+
+    // 非 Java 异常的自定义错误信息（如限流提示）原样透出
+    func testCustomBridgeErrorPassesThrough() async throws {
+        let transport = FakeDexTransport(response: AndroidDexBridgeResponse(
+            id: "1", ok: false, error: "今日访问次数受限，请稍后再试"
+        ))
+        let client = ManagedAndroidSpiderClient(transport: transport)
+        let site = Site(name: "测试", api: "csp_Test", type: 3)
+
+        do {
+            _ = try await client.categories(site: site)
+            XCTFail("应当抛错")
+        } catch let error as ManagedAndroidSpiderError {
+            guard case .bridge(let message) = error else {
+                return XCTFail("错误类型不对: \(error)")
+            }
+            XCTAssertEqual(message, "今日访问次数受限，请稍后再试")
         }
     }
 
@@ -351,6 +414,7 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
             }
             XCTAssertTrue(message.contains("源「玩偶哥哥」不可用"), "message = \(message)")
             XCTAssertFalse(message.contains("jar 里可能没有"), "不应误导查 jar: \(message)")
+            XCTAssertFalse(message.contains("operation="), "调试后缀不该给用户: \(message)")
         }
     }
 
@@ -370,6 +434,7 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
             }
             XCTAssertTrue(message.contains("源「厂长」不可用"), "message = \(message)")
             XCTAssertFalse(message.contains("jar 里可能没有"), "不应误导查 jar: \(message)")
+            XCTAssertFalse(message.contains("operation="), "调试后缀不该给用户: \(message)")
         }
     }
 }

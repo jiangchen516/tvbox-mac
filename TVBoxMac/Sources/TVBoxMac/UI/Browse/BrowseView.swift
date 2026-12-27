@@ -15,7 +15,6 @@ struct BrowseView: View {
     // 是否已完成过一次列表请求（区分「还没加载」与「加载了但没数据」，后者给空态提示）
     @State private var hasLoadedList = false
     @State private var errorMessage: String?
-    @State private var showErrorMessage: Bool = false
     @State private var searchKeyword: String = ""
     @State private var selectedVod: Vod?
     @State private var isSearching: Bool = false
@@ -35,11 +34,6 @@ struct BrowseView: View {
         }
         .sheet(item: $selectedVod) { vod in
             DetailView(site: site, vod: vod)
-        }
-        .alert("错误", isPresented: $showErrorMessage) {
-            Button("好") { }
-        } message: {
-            Text(errorMessage ?? "")
         }
     }
 
@@ -100,12 +94,15 @@ struct BrowseView: View {
         if loading && vods.isEmpty {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if errorMessage != nil && vods.isEmpty {
+            // 加载失败的唯一反馈渠道（模态弹窗已移除，双重通知打扰）：原因 + 重试
             VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.orange)
                 Text(errorMessage ?? "")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 40)
+                Button("重试") { Task { await loadPage(1) } }
+                    .buttonStyle(.bordered)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if vods.isEmpty && hasLoadedList {
@@ -144,6 +141,15 @@ struct BrowseView: View {
                     ProgressView()
                         .padding(.bottom, 30)
                         .onAppear { Task { await loadNextPage() } }
+                }
+                if let errorMessage, !vods.isEmpty {
+                    // 翻页失败（列表已有内容）：网格底部低调提示，不打断浏览
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 40)
+                        .padding(.bottom, 12)
                 }
             }
             .refreshable {
@@ -190,8 +196,8 @@ struct BrowseView: View {
             return
         } catch {
             guard !Task.isCancelled else { return }
+            // 不弹模态窗：错误显示在内容区；vods 非空（翻页失败）时显示在网格底部
             errorMessage = "加载失败: \(error.localizedDescription)"
-            showErrorMessage = true
         }
     }
 
