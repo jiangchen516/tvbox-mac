@@ -16,6 +16,7 @@ macOS 原生 TVBox 已可用：豆瓣推荐首页、配置导入、CatVod/JS/托
 最近提交（新→旧）：
 
 ```text
+aa096b8 feat(source): surface "source unavailable" instead of jar-missing on empty responses
 c51ed0e feat: episode download and EPG channel alias fallback
 c096003 feat(release): v0.4.0 with EPG, subtitles and live cache
 9caee03 feat: ASS subtitles, live disk cache, bilibili cookie for higher quality
@@ -25,7 +26,6 @@ b27fe2a feat(subtitle): auto-load source-provided subtitles with VTT support
 42d08af feat(player): external SRT subtitles, live channel logos, clearer DASH error
 e4dda5d feat(release): v0.3.0 with changelog and tag-driven release workflow
 808d5c8 feat(player): manual line switch, single-episode controls, isolated test logs
-818b7de docs(agents): default to saia now that the quota doubled
 ```
 
 ---
