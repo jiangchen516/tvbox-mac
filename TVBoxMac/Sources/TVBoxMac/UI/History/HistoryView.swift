@@ -129,7 +129,9 @@ struct HistoryView: View {
             PlayerLog.append("🕘 恢复历史: \(site.name) \(record.vodName) id=\(id) 组=\(record.episodeGroup) 集=\(record.episodeTitle)")
             var fallback = Vod(vod_id: record.vodId, vod_name: record.vodName, vod_pic: record.vodPic)
             fallback.vodIdString = record.vodIdString
-            let vod = (try? await appState.client.detail(site: site, vodId: id)) ?? fallback
+            // 部分源的详情不带 id/片名：用历史记录补上，否则找不到续播位置，还会多出一条「未知」历史
+            let detail = try? await appState.client.detail(site: site, vodId: id)
+            let vod = detail.map { DetailView.merged($0, fallback: fallback) } ?? fallback
             let episodes = vod.episodes(group: record.episodeGroup)
             guard let episode = episodes.first(where: { $0.title == record.episodeTitle }) ?? episodes.first else {
                 PlayerLog.append("🕘 历史恢复失败：详情没有集数 site=\(site.name) id=\(id)")

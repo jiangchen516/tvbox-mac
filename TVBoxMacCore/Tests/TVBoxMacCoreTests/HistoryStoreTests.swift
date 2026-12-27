@@ -72,4 +72,33 @@ final class HistoryStoreTests: XCTestCase {
         let favs2 = await store.favorites()
         XCTAssertEqual(favs2.count, 1)
     }
+
+    /// 复合字符串 id 的源 vod_id 都是 0，收藏要按字符串 id 区分
+    func testFavoritesWithStringIDsStaySeparate() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tvboxtest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = HistoryStore(directory: tmp)
+
+        await store.addFavorite(Favorite(site: "s", vodId: 0, vodIdString: "/detail/1.html", vodName: "甲"))
+        await store.addFavorite(Favorite(site: "s", vodId: 0, vodIdString: "/detail/2.html", vodName: "乙"))
+
+        let names = await store.favorites().map(\.vodName)
+        XCTAssertEqual(names, ["乙", "甲"])
+        let found = await store.isFavorite(id: "s#/detail/1.html")
+        XCTAssertTrue(found)
+    }
+
+    /// 老版本写的 favorites.json 没有 vodIdString，数字 id 的收藏升级后仍要认得
+    func testFavoriteWrittenByOlderVersionIsStillFound() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tvboxtest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let old = #"[{"site":"s","vodId":7,"vodName":"旧收藏","addedAt":0}]"#
+        try Data(old.utf8).write(to: tmp.appendingPathComponent("favorites.json"))
+
+        let found = await HistoryStore(directory: tmp).isFavorite(id: "s#7")
+        XCTAssertTrue(found)
+    }
 }

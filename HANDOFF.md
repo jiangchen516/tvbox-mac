@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-12-27 ｜ 分支：`main` ｜ 版本：0.4.0 ｜ 测试：149/149
+> 更新时间：2026-12-27 ｜ 分支：`main` ｜ 版本：0.4.0 ｜ 测试：164/164
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -34,7 +34,7 @@ e4dda5d feat(release): v0.3.0 with changelog and tag-driven release workflow
 
 ```bash
 bash scripts/setup.sh            # 默认：装齐 SDK/AVD/Bridge + 构建 + 打包
-bash scripts/setup.sh --test     # 额外跑 149 个单测
+bash scripts/setup.sh --test     # 额外跑 164 个单测
 bash scripts/setup.sh --run      # 构建后直接运行
 bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 ```
@@ -52,7 +52,7 @@ bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 
 ```bash
 swift build -c release
-swift test                                   # 149 tests
+swift test                                   # 164 tests
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 ```
 
@@ -135,7 +135,14 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   B 站 UA + Referer。匿名上限 360P。
 - 模拟器 DNS 失效：连续 3 次网络类错误自动重启运行时；设置页有手动「重启 Android 运行时」。
 - 运行时退出清理：终止模拟器 + 关闭专用 ADB server（不影响 5037）。
-- 启动时后台刷新已启用的远程配置一次，失败保留缓存。
+- 启动时后台刷新已启用的远程配置一次，失败保留缓存；刷新完成只换数据、停在当前页面
+  （`bootstrap(resetNavigation: false)`；正在浏览的站点换成新定义，站点已被移除才回首页）。
+- JS Spider 运行时（2026-12-27 修复，此前完全不可用）：宿主方法必须声明在 `SpiderBridgeExports`（`JSExport`）里，
+  单写 `@objc` 脚本看不到；入口返回值是 `JSValue`，用 `toString()` 取，不能 `as? String`。每个脚本地址一个独立运行时
+  （全站搜索并发，共用会串站）；`play_video` 传所选集在 `vod_play_url` 里的原文。
+- parse=1 网页解析：`WebViewParser` 是单例，每次解析开始要清 `captured`，否则一次启动只能成功一次。
+- 影片身份一律用 `Vod.displayId`，不要用 `vod_id`（复合字符串 id 的源 `vod_id` 全是 0）：续播位置、收藏、
+  「正在播放」高亮都按它区分；从历史续播时用记录补上详情缺失的 id/片名（`DetailView.merged`）。
 - 观看历史：点击记录打开信息页，播放按钮直接续播；支持单条删除/清空；旧记录可补图。
 - 电视直播：配置 `lives` → 在线 m3u/txt 频道列表或内联 `channels` 数组；支持 `,#genre#` 分组、`#` 多线路合并、
   UTF-8/GB18030/base64 容错、频道搜索、播放器内线路切换、线路失败自动回退、全屏时频道栏隐藏（左边缘滑出）/置顶；
@@ -155,7 +162,11 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 4. **直播限制**：只支持 `lives` 的在线 m3u/txt 列表或内联 `channels`；spider 动态直播、EPG 回看未做
    （EPG 当前节目/节目单与频道台标已实现）；非 http(s) 地址（如 `proxy://`）只提示不支持。
 5. **未做**：小程序框架、网盘/登录类源、正式签名与 Release 分发。
-6. **版本 0.4.0**：已 bump + 打 tag `v0.4.0`；CI 出包见 `.github/workflows/build-macos.yml`。
+6. **JS Spider 范围**：只认全局的 `search_video` / `home_video` / `detail_video` / `play_video`；
+   ES module 脚本（`export default`，如 drpy 类）未实现。
+7. **后台刷新会覆盖用户操作**（已复现，未修）：启动刷新进行中删除或停用的配置，会被
+   `refreshEnabledRemoteConfigsOnStartup` 用刷新前的快照写回来。
+8. **版本 0.4.0**：已 bump + 打 tag `v0.4.0`；CI 出包见 `.github/workflows/build-macos.yml`。
 
 ---
 

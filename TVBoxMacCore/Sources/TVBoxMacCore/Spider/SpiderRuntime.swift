@@ -37,8 +37,20 @@ import JavaScriptCore
 import CryptoKit
 #endif
 
-/// 注入 JSContext 的 Swift 桥（@objc 方法自动暴露给 JS）
-final class SpiderBridge: NSObject {
+/// 暴露给 JS 的方法表：JavaScriptCore 只导出 JSExport 协议里声明的方法，单写 @objc 在 JS 侧看不到
+@objc protocol SpiderBridgeExports: JSExport {
+    func log(_ msg: Any?)
+    func md5(_ s: String) -> String
+    func sha1(_ s: String) -> String
+    func base64encode(_ s: String) -> String
+    func base64decode(_ s: String) -> String
+    func readCache(_ key: String) -> String?
+    func writeCache(_ key: String, _ val: String)
+    func fetchSync(_ urlStr: String, _ headersJson: String?, _ ua: String?) -> String
+}
+
+/// 注入 JSContext 的 Swift 桥
+final class SpiderBridge: NSObject, SpiderBridgeExports {
     private let fetchImpl: @Sendable (String, [String: String]?, String?) -> (content: String, status: Int)
     private let cacheDir: URL
 
@@ -53,8 +65,12 @@ final class SpiderBridge: NSObject {
         NSLog("[Spider] \(String(describing: msg))")
     }
 
-    @objc func md5(_ s: String) -> String { Self.hash32(s) }
-    @objc func sha1(_ s: String) -> String { Self.hash32(s) }
+    @objc func md5(_ s: String) -> String { Self.hex(Insecure.MD5.hash(data: Data(s.utf8))) }
+    @objc func sha1(_ s: String) -> String { Self.hex(Insecure.SHA1.hash(data: Data(s.utf8))) }
+
+    private static func hex(_ digest: some Sequence<UInt8>) -> String {
+        digest.map { String(format: "%02x", $0) }.joined()
+    }
 
     @objc func base64encode(_ s: String) -> String {
         Data(s.utf8).base64EncodedString()
@@ -112,8 +128,6 @@ public actor SpiderRuntime {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.cacheDir = dir
     }
-
-    public var isLoaded: Bool { loaded }
 
     /// 加载并执行 spider JS 源码
     public func load(_ source: String) throws {
@@ -206,8 +220,7 @@ public actor SpiderRuntime {
 
         _ = ctx.evaluateScript(source)
         if let exc = ctx.exception {
-            let msg = exc.isString ? (exc.toString() ?? "?") : "未知异常"
-            throw SpiderError.jsException(msg)
+            throw SpiderError.jsException(exc.toString() ?? "未知异常")
         }
         self.context = ctx
         self.loaded = true
@@ -216,7 +229,6 @@ public actor SpiderRuntime {
     private func callEntry(_ name: String, args: [Any]) throws -> String {
         guard let ctx = context, loaded else { throw SpiderError.jsLoadFailed("spider 未加载") }
         // 入口调用整体在 JS 侧执行：evaluateScript 求值一段 wrapper 脚本
-        // （该工具链的 JSValue property/方法不可用，只用 evaluateScript + exception）
         // 参数 JSON 序列化后安全内嵌（JSON 字符串可合法作为 JS 字面量）
         guard let argsData = try? JSONSerialization.data(withJSONObject: args, options: [.fragmentsAllowed]),
               let argsJson = String(data: argsData, encoding: .utf8) else {
@@ -224,23 +236,16 @@ public actor SpiderRuntime {
         }
         let script = """
         (function(){
-            var f = \(name);
-            if (typeof f !== 'function') { return 'TVBOX_ERROR:entry_missing'; }
-            var r = f.apply(null, \(argsJson));
+            if (typeof \(name) !== 'function') { return 'TVBOX_ERROR:entry_missing'; }
+            var r = \(name).apply(null, \(argsJson));
             return r === null || r === undefined ? '' : String(r);
         })();
         """
         ctx.exception = nil
-        guard let ret = ctx.evaluateScript(script) as? String else {
-            if let exc = ctx.exception {
-                let msg = exc.isString ? (exc.toString() ?? "?") : "未知异常"
-                throw SpiderError.jsException(msg)
-            }
-            throw SpiderError.entryMissing(name)
-        }
+        // 返回值是 JSValue，不能 as? String（永远失败），要用 toString() 取
+        let ret = ctx.evaluateScript(script)?.toString() ?? ""
         if let exc = ctx.exception {
-            let msg = exc.isString ? (exc.toString() ?? "?") : "未知异常"
-            throw SpiderError.jsException(msg)
+            throw SpiderError.jsException(exc.toString() ?? "未知异常")
         }
         if ret == "TVBOX_ERROR:entry_missing" {
             throw SpiderError.entryMissing(name)
@@ -269,7 +274,6 @@ public actor SpiderRuntime {
 // Linux CI stub：仅保证编译，运行时不可用
 public actor SpiderRuntime {
     public init(cacheDir: URL? = nil) {}
-    public var isLoaded: Bool { false }
     public func load(_ source: String) throws { throw SpiderError.unavailable }
     public func search(key: String, page: Int) throws -> String { throw SpiderError.unavailable }
     public func home(types: String, filters: String?, page: Int) throws -> String { throw SpiderError.unavailable }

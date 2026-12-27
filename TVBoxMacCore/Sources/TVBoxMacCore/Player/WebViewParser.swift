@@ -27,6 +27,7 @@ final class WebViewParser: NSObject, WKScriptMessageHandler {
         }
         return try await withCheckedThrowingContinuation { cont in
             continuation = cont
+            captured = nil   // 上一个页面的结果；不清掉，后续解析会一直等到超时
             setupWebView()
             PlayerLog.append("🌐 网页解析：\(pageURL.absoluteString.prefix(110))")
             webView?.load(URLRequest(url: pageURL))

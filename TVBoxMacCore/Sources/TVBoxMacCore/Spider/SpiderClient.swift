@@ -4,14 +4,14 @@ import Foundation
 /// 针对 type==0（spider）站点的取数实现；与 CatVodClient 平级，
 /// 组合层（TVBoxClient）将来按 site.type 分发。
 public actor SpiderClient {
-    private let runtime: SpiderRuntime
+    private let cacheDir: URL?
     private let http: HTTPFetching
     public var parses: [ParseRule] = []
     public var globalHeader: [String: String] = [:]
     public var globalSpiderURL: String?          // 配置级 spider 地址（jar/js）
 
-    public init(runtime: SpiderRuntime? = nil, http: HTTPFetching = HttpClient()) {
-        self.runtime = runtime ?? SpiderRuntime()
+    public init(cacheDir: URL? = nil, http: HTTPFetching = HttpClient()) {
+        self.cacheDir = cacheDir
         self.http = http
     }
 
@@ -21,7 +21,9 @@ public actor SpiderClient {
 
     public func setGlobalSpiderURL(_ u: String?) { globalSpiderURL = u }
 
-    private var loadedSourceKey: String?
+    /// 每个脚本地址一个独立运行时：脚本都往全局作用域写同名入口（search_video 等），
+    /// 共用一个 JSContext 时，全站搜索并发会把 A 站的请求跑到 B 站的脚本上
+    private var runtimes: [String: SpiderRuntime] = [:]
 
     /// spider 实现地址候选：site.spider → site.jar → site.api（老约定 js 文件）→ 配置级 spider。
     /// 多配置共存时 globalSpiderURL 是第一份配置的 jar，必须排在 site.api 之后，
@@ -37,21 +39,22 @@ public actor SpiderClient {
         return out
     }
 
-    /// 下载 spider 实现并加载（同站点缓存；换站点换实现时重载）
-    private func ensureLoaded(_ site: Site) async throws {
+    /// 取该站点的运行时；首次使用时下载并加载 spider 实现，之后复用
+    private func ensureLoaded(_ site: Site) async throws -> SpiderRuntime {
         let candidates = spiderURLs(for: site)
         guard !candidates.isEmpty else {
             throw SpiderError.jsLoadFailed(
                 "此源是 Spider 型站点（api=\(site.api)），配置里没有可下载的 spider 实现（jar/js 地址）")
         }
-        if await runtime.isLoaded, loadedSourceKey == candidates[0] { return }
         var lastError: Error = SpiderError.jsLoadFailed("找不到 spider 实现: \(candidates.joined(separator: ", "))")
         for u in candidates {
+            if let loaded = runtimes[u] { return loaded }
             do {
                 let source = try await fetchSpiderSource(u, site: site)
+                let runtime = SpiderRuntime(cacheDir: cacheDir)
                 try await runtime.load(source)
-                self.loadedSourceKey = u
-                return
+                runtimes[u] = runtime
+                return runtime
             } catch let e as SpiderError {
                 // jar 型（无法运行）→ 试下一个候选；全部候选都是 jar 时抛 jar 错误（说人话）
                 if case .unsupportedJar = e { lastError = e; continue }
@@ -91,7 +94,7 @@ public actor SpiderClient {
     }
 
     public func browse(site: Site, category: String?, page: Int) async throws -> VodPage {
-        try await ensureLoaded(site)
+        let runtime = try await ensureLoaded(site)
         let types = category ?? ""
         let jsonStr = try await runtime.home(types: types, filters: nil, page: page)
         struct R: Decodable { let list: [Vod]; let page: Int?; let pagecount: Int?; let total: Int? }
@@ -103,7 +106,7 @@ public actor SpiderClient {
     }
 
     public func search(site: Site, keyword: String, page: Int) async throws -> VodPage {
-        try await ensureLoaded(site)
+        let runtime = try await ensureLoaded(site)
         let jsonStr = try await runtime.search(key: keyword, page: page)
         struct R: Decodable { let list: [Vod] }
         guard let r = try? JSONDecoder().decode(R.self, from: Data(jsonStr.utf8)) else {
@@ -113,7 +116,7 @@ public actor SpiderClient {
     }
 
     public func detail(site: Site, vodId: String) async throws -> Vod {
-        try await ensureLoaded(site)
+        let runtime = try await ensureLoaded(site)
         let jsonStr = try await runtime.detail(id: "\(vodId)")
         struct R: Decodable { let list: [Vod] }
         guard let r = try? JSONDecoder().decode(R.self, from: Data(jsonStr.utf8)),
@@ -124,9 +127,9 @@ public actor SpiderClient {
     }
 
     public func resolvePlayUrl(site: Site, vod: Vod, episode: Episode) async throws -> String {
-        try await ensureLoaded(site)
-        // play_video 的 id 约定：vodId 或 "vodId-剧集url"；TVBox 用 play_url 原文
-        let jsonStr = try await runtime.play(id: "\(vod.vod_id)")
+        let runtime = try await ensureLoaded(site)
+        // play_video 的 id 是该集在 vod_play_url 里的原文（TVBox 约定，与 Bridge 的 play 一致）
+        let jsonStr = try await runtime.play(id: episode.url)
         struct R: Decodable { let url: String?; let parse: Int?; let header: String? }
         guard let r = try? JSONDecoder().decode(R.self, from: Data(jsonStr.utf8)),
               let u = r.url, !u.isEmpty else {

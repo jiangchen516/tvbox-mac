@@ -32,15 +32,18 @@ public struct HistoryRecord: Codable, Sendable, Identifiable {
 public struct Favorite: Codable, Sendable, Identifiable, Hashable {
     public var site: String
     public var vodId: Int
+    public var vodIdString: String?
     public var vodName: String
     public var vodPic: String?
     public var addedAt: Date
 
-    public var id: String { "\(site)#\(vodId)" }
+    public var id: String { "\(site)#\(vodIdString ?? String(vodId))" }
 
-    public init(site: String, vodId: Int, vodName: String, vodPic: String? = nil, addedAt: Date = .now) {
+    public init(site: String, vodId: Int, vodIdString: String? = nil, vodName: String,
+                vodPic: String? = nil, addedAt: Date = .now) {
         self.site = site
         self.vodId = vodId
+        self.vodIdString = vodIdString
         self.vodName = vodName
         self.vodPic = vodPic
         self.addedAt = addedAt

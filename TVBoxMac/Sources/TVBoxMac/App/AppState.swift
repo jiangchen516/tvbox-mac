@@ -105,7 +105,9 @@ final class AppState: ObservableObject {
         _ = sem.wait(timeout: .now() + 3)
     }
 
-    func bootstrap() async {
+    /// - Parameter resetNavigation: 启动后的后台刷新传 false：刷新完成时用户可能已在浏览站点或看直播，
+    ///   只换数据，不能把人带回首页
+    func bootstrap(resetNavigation: Bool = true) async {
         let entries = await configStore.load()
         // 多配置共存：每份配置的 csp_ 站点绑定【该配置自己】解析出的 spider jar。
         // 必须在这里绑定（UI 的站点列表来自 appState.configs）——只在 TVBoxClient
@@ -133,16 +135,23 @@ final class AppState: ObservableObject {
             }
         }
         configs = bound
+        if !resetNavigation, let current = selectedSite, !enabledSites.contains(current) {
+            // 正在浏览的站点定义变了：换成刷新后的同一站点；站点已被移除才回首页
+            selectedSite = enabledSites.first { $0.id == current.id }
+            showHome = selectedSite == nil
+        }
         liveSources = Self.collectLiveSources(from: bound)
         let boundCount = bound.reduce(0) { $0 + $1.loaded.config.sites.filter { $0.jar != nil }.count }
         PlayerLog.append("配置加载: \(bound.count) 份（\(bound.map { $0.loaded.name }.joined(separator: "、"))），已绑定 spider jar 的站点 \(boundCount) 个")
         await client.loadConfigs(bound.map { $0.loaded })
-        // 启动默认进入推荐首页，不再自动连回上次的站点。
-        showHome = true
-        showAllSearch = false
-        showHistory = false
-        showLive = false
-        selectedSite = nil
+        if resetNavigation {
+            // 启动默认进入推荐首页，不再自动连回上次的站点。
+            showHome = true
+            showAllSearch = false
+            showHistory = false
+            showLive = false
+            selectedSite = nil
+        }
         if !liveSources.isEmpty {
             PlayerLog.append("直播源: \(liveSources.count) 个（\(liveSources.map { $0.name }.joined(separator: "、"))）")
         }
@@ -200,7 +209,7 @@ final class AppState: ObservableObject {
             }
         }
         if refreshedCount > 0 {
-            await bootstrap()
+            await bootstrap(resetNavigation: false)
         } else {
             PlayerLog.append("配置启动刷新: 没有远程配置更新成功，继续使用本地缓存")
         }

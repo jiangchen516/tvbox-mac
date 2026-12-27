@@ -218,7 +218,7 @@ struct PlayerView: View {
             keyMonitor = nil
         }
         .onAppear {
-            let key = "\(site.id)#\(vod.vod_id)#\(episode.group)#\(episode.title)"
+            let key = "\(site.id)#\(vod.displayId)#\(episode.group)#\(episode.title)"
             controller.setPositionKey(key)
             if isRestoringAfterWake {
                 PlayerLog.append("▶ 唤醒恢复进行中，跳过 onAppear 自动起播")

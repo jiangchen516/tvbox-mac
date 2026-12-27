@@ -135,6 +135,10 @@ struct DetailView: View {
 
     private var playGroups: [String] { (fullVod ?? vod).playGroups }
 
+    /// 本页影片的 id。不能用 vod_id：复合字符串 id 的源 vod_id 都是 0，
+    /// 同站影片的收藏和「正在播放」高亮会互相串
+    private var vodID: String { (fullVod ?? vod).displayId }
+
     private var currentGroupIndex: Int { playGroups.firstIndex(of: currentGroup) ?? 0 }
 
     /// 线路胶囊：真实源常有十几到二十几路，横向溢出会看不到也点不到，
@@ -242,7 +246,7 @@ struct DetailView: View {
     private func isPlaying(_ ep: Episode) -> Bool {
         guard let p = playerSession.payload,
               p.site.id == site.id,
-              p.vod.vod_id == vod.vod_id,
+              p.vod.displayId == vodID,
               let playIdx = p.episodes.firstIndex(where: { $0.id == p.episode.id }),
               let epIdx = episodes.firstIndex(where: { $0.id == ep.id }) else { return false }
         return playIdx == epIdx
@@ -252,7 +256,7 @@ struct DetailView: View {
     private func isPlayingGroup(_ g: String) -> Bool {
         guard let p = playerSession.payload,
               p.site.id == site.id,
-              p.vod.vod_id == vod.vod_id else { return false }
+              p.vod.displayId == vodID else { return false }
         return p.episode.group == g
     }
 
@@ -260,7 +264,7 @@ struct DetailView: View {
     private func followPlayingEpisode() {
         guard let p = playerSession.payload,
               p.site.id == site.id,
-              p.vod.vod_id == vod.vod_id,
+              p.vod.displayId == vodID,
               currentGroup != p.episode.group else { return }
         currentGroup = p.episode.group
         episodes = p.episodes
@@ -303,18 +307,18 @@ struct DetailView: View {
                 episodes = []
                 PlayerLog.append("❌ 详情 \(vod.vod_name) 加载失败: \(error.localizedDescription.prefix(120))")
             }
-            let favId = "\(site.id)#\((fullVod ?? vod).vod_id)"
+            let favId = "\(site.id)#\(vodID)"
             isFavorite = await appState.historyStore.isFavorite(id: favId)
         }
     }
 
     /// 详情响应与列表条目合并：详情的非空字段优先，缺失字段用列表 vod 补
     /// （BttwooGuard 的 detail 缺 vod_name/vod_id，实测显示「未知」）
-    private static func merged(_ detail: Vod, fallback: Vod) -> Vod {
+    static func merged(_ detail: Vod, fallback: Vod) -> Vod {
         var v = detail
         if v.vod_name.isEmpty || v.vod_name == "未知" { v.vod_name = fallback.vod_name }
         if v.vod_id == 0 { v.vod_id = fallback.vod_id }
-        if v.vodIdString == nil { v.vodIdString = fallback.vodIdString }
+        if (v.vodIdString ?? "").isEmpty { v.vodIdString = fallback.vodIdString }
         // 显式逐字段（String? 字段的 keyPath 数组在 Swift 里推不出根类型）
         if (v.vod_play_url ?? "").isEmpty { v.vod_play_url = fallback.vod_play_url }
         if (v.vod_play_from ?? "").isEmpty { v.vod_play_from = fallback.vod_play_from }
@@ -331,14 +335,15 @@ struct DetailView: View {
 
     private func toggleFavorite() {
         let v = fullVod ?? vod
-        let favId = "\(site.id)#\(v.vod_id)"
+        let favId = "\(site.id)#\(vodID)"
         Task {
             if await appState.historyStore.isFavorite(id: favId) {
                 await appState.historyStore.removeFavorite(id: favId)
                 isFavorite = false
             } else {
                 await appState.historyStore.addFavorite(
-                    Favorite(site: site.id, vodId: v.vod_id, vodName: v.vod_name, vodPic: v.vod_pic))
+                    Favorite(site: site.id, vodId: v.vod_id, vodIdString: v.displayId,
+                             vodName: v.vod_name, vodPic: v.vod_pic))
                 isFavorite = true
             }
         }

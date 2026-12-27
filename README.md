@@ -26,7 +26,7 @@ bash scripts/setup.sh
 
 - `--run`：装完直接启动；
 - `--no-android`：不用 `csp_` / jar 源时跳过模拟器，构建更快；
-- `--test`：额外跑单测（121 个，全 mock、不联网）。
+- `--test`：额外跑单测（164 个，全 mock、不联网）。
 
 产物在 `TVBoxMac.app` 和 `dist/TVBoxMac.app.zip`。本机构建的 App 没有 quarantine，直接打开即可；
 只有从网上下载的 zip 才需要 `xattr -d com.apple.quarantine TVBoxMac.app`。
@@ -35,7 +35,7 @@ bash scripts/setup.sh
 
 | 模块 | 能力 |
 |---|---|
-| 配置 | 单配置 JSON、裸站点数组、聚合列表（`{"urls":[...]}`）；启动时后台刷新已启用配置一次，失败保留本地缓存 |
+| 配置 | 单配置 JSON、裸站点数组、聚合列表（`{"urls":[...]}`）；启动时后台刷新已启用配置一次，不打断当前页面，失败保留本地缓存 |
 | 首页 | 豆瓣推荐（正在热映 / 热门剧集 / 热门综艺 / 热门动漫 / Top250），点海报全站搜索 |
 | 浏览 | 分类 Tab、分页、下拉刷新、海报缓存 |
 | 详情 | 简介、演员、剧集列表、线路切换（胶囊可横向滚动、「‹ ›」逐条切换、本次失败线路置灰）、收藏；详情接口失败时提示「此源可能不可用」并给出原因、可重试 |
@@ -60,6 +60,7 @@ bash scripts/setup.sh
 ## 已知限制
 
 - **jar/Dex 源依赖本机 Android SDK + 模拟器**；没有这些组件时 `csp_` 源不可用，但 CatVod/JS 源不受影响。
+- JS Spider 只支持在全局定义 `search_video` / `home_video` / `detail_video` / `play_video` 的脚本；ES module 写法（`export default`，如 drpy 类）未实现，会提示脚本语法错误。
 - 源失效或站点接口与当前配置不匹配时，应用会给出「源不可用」提示（全站搜索还会列出不可用/超时的源），而不是崩溃或误导为 jar 缺类。
 - 哔哔合集等 B 站源为 DASH，AVPlayer 不支持；已回退到 B 站 mp4（匿名 360P）。
 - 未做正式签名，分发/他人运行需自行解除 quarantine。
@@ -75,7 +76,7 @@ bash scripts/setup.sh
 
 ```bash
 swift build -c release
-swift test                                   # 121 tests，全 mock、不联网
+swift test                                   # 164 tests，全 mock、不联网
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 ```
 
