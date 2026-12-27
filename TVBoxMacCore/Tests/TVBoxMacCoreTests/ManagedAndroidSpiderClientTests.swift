@@ -330,4 +330,46 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
             XCTAssert(error.localizedDescription.contains("缺少 class/type_id/type_name"), "error.localizedDescription = \(error.localizedDescription)")
         }
     }
+
+    // HANDOFF 已知问题 #1：csp_ 源 categories/detail 返回空数据是源侧问题
+    // （源失效/站点接口与配置不匹配/缺 ext），不是 jar 缺类——jar 真缺类时
+    // Bridge 返回 ok=false "class not found"（见 testBridgeErrorIsSurfaced）。
+    // 提示应指导「源不可用」，不再误导用户去查 jar。
+    func testEmptyDetailResponseSaysSourceUnavailableNotJarMissing() async throws {
+        let transport = FakeDexTransport(response: AndroidDexBridgeResponse(
+            id: "1", ok: true, data: .string("")
+        ))
+        let client = ManagedAndroidSpiderClient(transport: transport)
+        let site = Site(name: "玩偶哥哥", api: "csp_WoogeGuard", type: 3)
+
+        do {
+            _ = try await client.detail(site: site, vodId: "123")
+            XCTFail("空 detail 响应应当抛错")
+        } catch let error as ManagedAndroidSpiderError {
+            guard case .invalidResponse(let message) = error else {
+                return XCTFail("错误类型不对: \(error)")
+            }
+            XCTAssertTrue(message.contains("源「玩偶哥哥」不可用"), "message = \(message)")
+            XCTAssertFalse(message.contains("jar 里可能没有"), "不应误导查 jar: \(message)")
+        }
+    }
+
+    func testEmptyCategoriesResponseSaysSourceUnavailableNotJarMissing() async throws {
+        let transport = FakeDexTransport(response: AndroidDexBridgeResponse(
+            id: "1", ok: true, data: .string("")
+        ))
+        let client = ManagedAndroidSpiderClient(transport: transport)
+        let site = Site(name: "厂长", api: "csp_CzSpp", type: 3)
+
+        do {
+            _ = try await client.categories(site: site)
+            XCTFail("空 categories 响应应当抛错")
+        } catch let error as ManagedAndroidSpiderError {
+            guard case .invalidResponse(let message) = error else {
+                return XCTFail("错误类型不对: \(error)")
+            }
+            XCTAssertTrue(message.contains("源「厂长」不可用"), "message = \(message)")
+            XCTAssertFalse(message.contains("jar 里可能没有"), "不应误导查 jar: \(message)")
+        }
+    }
 }

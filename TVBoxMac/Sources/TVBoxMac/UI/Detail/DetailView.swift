@@ -15,6 +15,8 @@ struct DetailView: View {
     @State private var episodes: [Episode] = []
     @State private var isFavorite: Bool = false
     @State private var loadingDetail: Bool = true
+    // 详情接口失败原因（源不可用/接口与配置不匹配）：空态时透出，别让用户以为「这片真没集数」
+    @State private var detailError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,6 +32,29 @@ struct DetailView: View {
             } else if !currentGroup.isEmpty {
                 groupPicker
                 episodeGrid
+            } else if let detailError {
+                // 详情接口挂了（源不可用）：给出原因和换源建议，而不是「没有剧集信息」
+                VStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.title2)
+                        .foregroundStyle(.orange)
+                    Text("详情加载失败，此源可能不可用")
+                        .font(.headline)
+                    Text(detailError)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(4)
+                        .truncationMode(.tail)
+                    Text("源可能已失效，或站点接口与当前配置不匹配。可重试，或换一个源。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("重试") { loadDetail() }
+                        .buttonStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(24)
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "rectangle.stack.badge.xmark")
@@ -245,26 +270,40 @@ struct DetailView: View {
     private func loadDetail() {
         Task {
             loadingDetail = true
+            detailError = nil
             defer { loadingDetail = false }
             // 列表页的 vod 可能缺 play_url，拉一次详情补全。
             // 部分源的详情响应不完整（BttwooGuard 缺 vod_name/vod_id，实测）——
             // TVBox 约定：详情缺的字段用列表 vod 补（合并）
-            let detail = (try? await appState.client.detail(site: site, vodId: vod.displayId)) ?? vod
-            fullVod = Self.merged(detail, fallback: vod)
-            let groups = detail.playGroups
-            // 优先选直连媒体的播放组（网页播放页组 AVPlayer 播不了，只能直接播 m3u8/mp4 的组）
-            let mediaGroup = groups.first { g in
-                detail.episodes(group: g).first?.isDirectMedia == true
-            }
-            if let g = mediaGroup ?? groups.first {
-                currentGroup = g
-                episodes = detail.episodes(group: g)
-            } else {
+            do {
+                let detail = try await appState.client.detail(site: site, vodId: vod.displayId)
+                fullVod = Self.merged(detail, fallback: vod)
+                let groups = detail.playGroups
+                // 优先选直连媒体的播放组（网页播放页组 AVPlayer 播不了，只能直接播 m3u8/mp4 的组）
+                let mediaGroup = groups.first { g in
+                    detail.episodes(group: g).first?.isDirectMedia == true
+                }
+                if let g = mediaGroup ?? groups.first {
+                    currentGroup = g
+                    episodes = detail.episodes(group: g)
+                } else {
+                    currentGroup = ""
+                    episodes = []
+                }
+                PlayerLog.append("🎬 详情 \(detail.vod_name) id=\(detail.vod_id) → 线路=\(detail.vod_play_from ?? "-") 组数=\(detail.playGroups.count) 选定组=\(currentGroup) 集数=\(episodes.count)")
+            } catch is CancellationError {
+                // 关闭页面是正常导航行为，不报源错误
+                return
+            } catch {
+                // 详情接口失败（源不可用/接口与配置不匹配）：保留原因在空态透出；
+                // 列表条目若有播放数据仍可用于播放（fullVod 退回列表 vod）
+                detailError = error.localizedDescription
+                fullVod = Self.merged(vod, fallback: vod)
                 currentGroup = ""
                 episodes = []
+                PlayerLog.append("❌ 详情 \(vod.vod_name) 加载失败: \(error.localizedDescription.prefix(120))")
             }
-            PlayerLog.append("🎬 详情 \(detail.vod_name) id=\(detail.vod_id) → 线路=\(detail.vod_play_from ?? "-") 组数=\(detail.playGroups.count) 选定组=\(currentGroup) 集数=\(episodes.count)")
-            let favId = "\(site.id)#\(detail.vod_id)"
+            let favId = "\(site.id)#\((fullVod ?? vod).vod_id)"
             isFavorite = await appState.historyStore.isFavorite(id: favId)
         }
     }

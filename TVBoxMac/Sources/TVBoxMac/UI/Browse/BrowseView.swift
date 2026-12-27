@@ -11,7 +11,9 @@ struct BrowseView: View {
     @State private var vods: [Vod] = []
     @State private var page: Int = 1
     @State private var pagecount: Int = 0
-    @State private var loading: Bool = false
+    @State private var loading: Bool = true
+    // 是否已完成过一次列表请求（区分「还没加载」与「加载了但没数据」，后者给空态提示）
+    @State private var hasLoadedList = false
     @State private var errorMessage: String?
     @State private var showErrorMessage: Bool = false
     @State private var searchKeyword: String = ""
@@ -46,10 +48,21 @@ struct BrowseView: View {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("搜索「\(site.name)」…", text: $searchKeyword)
                 .onSubmit {
-                    Task { isSearching = true; vods = []; await loadPage(1) }
+                    isSearching = true
+                    vods = []
+                    hasLoadedList = false
+                    loading = true
+                    Task { await loadPage(1) }
                 }
             if !searchKeyword.isEmpty {
-                Button("清除") { searchKeyword = ""; isSearching = false; vods = [] }
+                Button("清除") {
+                    searchKeyword = ""
+                    isSearching = false
+                    vods = []
+                    hasLoadedList = false
+                    // 清除搜索要回到分类列表，否则 currentCategory 没变、task 不重触发，留空白屏
+                    Task { await loadPage(1) }
+                }
                     .buttonStyle(.borderless)
             }
         }
@@ -62,8 +75,11 @@ struct BrowseView: View {
             HStack(spacing: 8) {
                 ForEach(categories, id: \.self) { c in
                     Button(c) {
+                        guard c != currentCategory else { return }   // 重点当前分类：task 不会重触发，别清空列表留空白
                         currentCategory = c
                         vods = []
+                        hasLoadedList = false
+                        loading = true
                     }
                     .buttonStyle(.borderless)
                     .padding(.horizontal, 12).padding(.vertical, 6)
@@ -92,6 +108,29 @@ struct BrowseView: View {
                     .padding(.horizontal, 40)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if vods.isEmpty && hasLoadedList {
+            // 请求成功但没有数据：给明确提示而不是空白网格
+            VStack(spacing: 10) {
+                Image(systemName: isSearching ? "magnifyingglass" : "tray")
+                    .font(.largeTitle).foregroundStyle(.secondary)
+                if isSearching {
+                    Text("没有找到「\(searchKeyword)」的结果")
+                        .font(.headline)
+                    Text("该源可能不支持搜索、关键词无匹配，或源已失效。可清除搜索回分类浏览，或换一个源。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                } else {
+                    Text("此分类没有数据")
+                        .font(.headline)
+                    Text("源在该分类下没有返回内容（可能分类与站点接口不匹配，或源已失效）。可换个分类或源试试。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 40)
         } else {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 150), spacing: 16)], spacing: 20) {
@@ -140,6 +179,7 @@ struct BrowseView: View {
                 result = try await appState.client.browse(site: site, category: currentCategory.isEmpty ? nil : currentCategory, page: p)
             }
             vods = p == 1 ? result.list : vods + result.list
+            hasLoadedList = true
             page = p
             pagecount = result.pagecount
             PlayerLog.append("📄 浏览 \(site.name) 分类=\(currentCategory.isEmpty ? "-" : currentCategory) 页=\(p) → \(result.list.count) 条（pagecount=\(result.pagecount)）")

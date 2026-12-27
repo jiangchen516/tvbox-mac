@@ -10,6 +10,7 @@ struct AllSitesSearchSheet: View {
     let keyword: String
 
     @State private var groups: [SiteSearchGroup] = []
+    @State private var failures: [SiteSearchFailure] = []
     @State private var searched: Int = 0
     @State private var total: Int = 0
     @State private var running: Bool = true
@@ -48,7 +49,8 @@ struct AllSitesSearchSheet: View {
                     Text("「\(keyword)」的全站结果").font(.title3.bold())
                     Text(running
                          ? "搜索中 \(searched)/\(total) 站 · 已找到 \(foundCount) 条（结果陆续出现）"
-                         : "共 \(groups.count) 个源 · \(foundCount) 条结果")
+                         : "共 \(groups.count) 个源 · \(foundCount) 条结果"
+                           + (failures.isEmpty ? "" : " · \(failures.count) 个源不可用/超时"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -80,6 +82,9 @@ struct AllSitesSearchSheet: View {
                 }
                 Text(running ? "正在各站点搜索…" : "没有找到「\(keyword)」")
                     .foregroundStyle(.secondary)
+                if !failures.isEmpty {
+                    SiteFailureSummary(failures: failures)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -102,6 +107,9 @@ struct AllSitesSearchSheet: View {
                         }
                         .padding(.horizontal, 16)
                     }
+                    if !failures.isEmpty {
+                        SiteFailureSummary(failures: failures)
+                    }
                 }
                 .padding(.vertical, 16)
             }
@@ -111,14 +119,16 @@ struct AllSitesSearchSheet: View {
     private func start() {
         task?.cancel()
         groups = []
+        failures = []
         searched = 0
-        total = appState.enabledSites.count
         running = true
+        // 只搜索声明支持搜索的站点（searchable=0 多是文件浏览/设置类入口），与全站搜索页一致
         let sites = appState.enabledSites.filter { $0.searchable == 1 }
+        total = sites.count
         let kw = keyword
         PlayerLog.append("🔎 首页海报搜索「\(kw)」：\(sites.count) 个启用站点")
         task = Task {
-            await withTaskGroup(of: SiteSearchGroup?.self) { tg in
+            await withTaskGroup(of: SiteSearchOutcome.self) { tg in
                 var index = 0
                 var inFlight = 0
                 func addNext() {
@@ -127,21 +137,23 @@ struct AllSitesSearchSheet: View {
                         index += 1
                         inFlight += 1
                         tg.addTask {
-                            let vods = await searchOne(site: site, keyword: kw)
-                            return SiteSearchGroup(site: site, vods: vods)
+                            await searchOne(site: site, keyword: kw)
                         }
                     }
                 }
                 addNext()
-                for await group in tg {
+                for await outcome in tg {
                     inFlight -= 1
-                    if let group {
-                        let relevant = group.vods.filter { SearchRelevance.matches($0.vod_name, kw) }
+                    if let failure = outcome.failure {
+                        failures.append(SiteSearchFailure(site: outcome.site, reason: failure))
+                        PlayerLog.append("⚠️ 海报搜索 \(outcome.site.name) 不可用/超时: \(failure)")
+                    } else {
+                        let relevant = outcome.vods.filter { SearchRelevance.matches($0.vod_name, kw) }
                         if !relevant.isEmpty {
-                            groups.append(SiteSearchGroup(site: group.site, vods: relevant))
-                            PlayerLog.append("✅ 搜索命中 \(group.site.name) → \(relevant.count) 条")
-                        } else if !group.vods.isEmpty {
-                            PlayerLog.append("⏭ 搜索 \(group.site.name) 返回 \(group.vods.count) 条但与「\(kw)」无关，已过滤")
+                            groups.append(SiteSearchGroup(site: outcome.site, vods: relevant))
+                            PlayerLog.append("✅ 搜索命中 \(outcome.site.name) → \(relevant.count) 条")
+                        } else if !outcome.vods.isEmpty {
+                            PlayerLog.append("⏭ 搜索 \(outcome.site.name) 返回 \(outcome.vods.count) 条但与「\(kw)」无关，已过滤")
                         }
                     }
                     searched += 1
@@ -149,21 +161,26 @@ struct AllSitesSearchSheet: View {
                 }
             }
             running = false
-            PlayerLog.append("🔎 首页海报搜索「\(kw)」完成：\(groups.count) 源 / \(foundCount) 条")
+            PlayerLog.append("🔎 首页海报搜索「\(kw)」完成：\(groups.count) 源 / \(foundCount) 条 / \(failures.count) 个不可用")
         }
     }
 
-    private func searchOne(site: Site, keyword kw: String) async -> [Vod] {
+    private func searchOne(site: Site, keyword kw: String) async -> SiteSearchOutcome {
         do {
-            return try await withTimeout(seconds: perSiteTimeout) {
+            let vods = try await withTimeout(seconds: perSiteTimeout) {
                 let page = try await appState.client.search(site: site, keyword: kw, page: 1)
                 return page.list
             }
+            return SiteSearchOutcome(site: site, vods: vods, failure: nil)
+        } catch is CancellationError {
+            // 停止/关闭弹层是正常行为，不计为源不可用
+            return SiteSearchOutcome(site: site, vods: [], failure: nil)
         } catch {
-            if !(error is CancellationError) {
-                PlayerLog.append("🔎 搜索 \(site.name) 失败: \(error.localizedDescription.prefix(80))")
-            }
-            return []
+            let reason = error is TimeoutError
+                ? "请求超时（\(Int(perSiteTimeout)) 秒）"
+                : String(error.localizedDescription.prefix(60))
+            PlayerLog.append("🔎 搜索 \(site.name) 失败: \(error.localizedDescription.prefix(80))")
+            return SiteSearchOutcome(site: site, vods: [], failure: reason)
         }
     }
 }

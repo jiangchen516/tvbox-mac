@@ -11,12 +11,51 @@ struct SiteSearchGroup: Identifiable {
     var id: String { site.id }
 }
 
+/// 单站搜索结果：failure 非 nil 表示该源不可用/超时（结果未计入，进汇总提示）
+struct SiteSearchOutcome {
+    let site: Site
+    let vods: [Vod]
+    let failure: String?
+}
+
+/// 全站搜索中失败/超时的一个源
+struct SiteSearchFailure: Identifiable {
+    let site: Site
+    let reason: String
+    var id: String { site.id }
+}
+
+/// 不可用/超时源汇总：避免用户把「部分源没返回」误当成「这片真的没有资源」
+struct SiteFailureSummary: View {
+    let failures: [SiteSearchFailure]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("\(failures.count) 个源不可用或超时，其结果未计入", systemImage: "exclamationmark.triangle.fill")
+                .font(.caption).foregroundStyle(.orange)
+            ForEach(failures.prefix(5)) { f in
+                Text("· \(f.site.name)：\(f.reason)")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            if failures.count > 5 {
+                Text("· 其余 \(failures.count - 5) 个源（悬停查看全部）")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .help(failures.map { "\($0.site.name)：\($0.reason)" }.joined(separator: "\n"))
+    }
+}
+
 struct SearchAllView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var playerSession: PlayerSession
 
     @State private var groups: [SiteSearchGroup] = []
+    @State private var failures: [SiteSearchFailure] = []
     @State private var searchedCount: Int = 0
     @State private var totalCount: Int = 0
     @State private var running: Bool = false
@@ -76,7 +115,10 @@ struct SearchAllView: View {
                     }
                     .padding(.horizontal, 16)
                 }
-                if !running, groups.isEmpty, !appState.allSearchKeyword.isEmpty {
+                if !failures.isEmpty {
+                    SiteFailureSummary(failures: failures)
+                }
+                if !running, groups.isEmpty, failures.isEmpty, !appState.allSearchKeyword.isEmpty {
                     Text("没有找到「\(appState.allSearchKeyword)」的结果")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
@@ -92,6 +134,7 @@ struct SearchAllView: View {
         guard !kw.isEmpty else { return }
         searchTask?.cancel()
         groups = []
+        failures = []
         searchedCount = 0
         // 只搜索声明支持搜索的站点（searchable=0 多是文件浏览/设置类入口）
         let sites = appState.enabledSites.filter { $0.searchable == 1 }
@@ -99,7 +142,7 @@ struct SearchAllView: View {
         running = true
         searchTask = Task {
             // 限制并发（桥过模拟器且 spider 实例共享），结果流式追加
-            await withTaskGroup(of: SiteSearchGroup?.self) { tg in
+            await withTaskGroup(of: SiteSearchOutcome.self) { tg in
                 var index = 0
                 var inFlight = 0
                 func addNext() {
@@ -108,18 +151,19 @@ struct SearchAllView: View {
                         index += 1
                         inFlight += 1
                         tg.addTask {
-                            let vods = await searchOne(site: site, keyword: kw)
-                            return SiteSearchGroup(site: site, vods: vods)
+                            await searchOne(site: site, keyword: kw)
                         }
                     }
                 }
                 addNext()
-                for await group in tg {
+                for await outcome in tg {
                     inFlight -= 1
-                    if let group {
-                        let relevant = group.vods.filter { SearchRelevance.matches($0.vod_name, kw) }
+                    if let failure = outcome.failure {
+                        failures.append(SiteSearchFailure(site: outcome.site, reason: failure))
+                    } else {
+                        let relevant = outcome.vods.filter { SearchRelevance.matches($0.vod_name, kw) }
                         if !relevant.isEmpty {
-                            groups.append(SiteSearchGroup(site: group.site, vods: relevant))
+                            groups.append(SiteSearchGroup(site: outcome.site, vods: relevant))
                         }
                     }
                     searchedCount += 1
@@ -130,18 +174,23 @@ struct SearchAllView: View {
         }
     }
 
-    /// 单站搜索（带超时；失败/超时按空结果计，不拖累全局）
-    private func searchOne(site: Site, keyword kw: String) async -> [Vod] {
+    /// 单站搜索（带超时；失败/超时不拖累全局，返回原因供「不可用源」汇总）
+    private func searchOne(site: Site, keyword kw: String) async -> SiteSearchOutcome {
         do {
-            return try await withTimeout(seconds: perSiteTimeout) {
+            let vods = try await withTimeout(seconds: perSiteTimeout) {
                 let page = try await appState.client.search(site: site, keyword: kw, page: 1)
                 return page.list
             }
+            return SiteSearchOutcome(site: site, vods: vods, failure: nil)
         } catch is CancellationError {
-            return []
+            // 页面切换/停止是正常导航行为，不计为源不可用
+            return SiteSearchOutcome(site: site, vods: [], failure: nil)
         } catch {
+            let reason = error is TimeoutError
+                ? "请求超时（\(Int(perSiteTimeout)) 秒）"
+                : String(error.localizedDescription.prefix(60))
             PlayerLog.append("🔎 全站搜索 \(site.name) 失败: \(error.localizedDescription.prefix(80))")
-            return []
+            return SiteSearchOutcome(site: site, vods: [], failure: reason)
         }
     }
 }

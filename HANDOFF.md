@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-11-26 ｜ 分支：`main` ｜ 版本：0.4.0 ｜ 测试：138/138
+> 更新时间：2026-12-27 ｜ 分支：`main` ｜ 版本：0.4.0 ｜ 测试：146/146
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -16,21 +16,16 @@ macOS 原生 TVBox 已可用：豆瓣推荐首页、配置导入、CatVod/JS/托
 最近提交（新→旧）：
 
 ```text
-0cf54fb feat(live): support inline channel lists in lives
-a6033e6 merge: feature/live-tv into main
-fff9a58 docs: refresh handoff for live TV
-a82d28d feat(live): IPTV channel list from config lives
-0688c17 docs: remove third-party source URLs
-e659be1 docs: clarify manual build and quarantine behavior
-24ca275 feat(setup): default to full runtime install including bridge
-7a662f0 feat(setup): install android runtime deps on demand
-e5e07c5 docs: rewrite README with dependencies and public-repo notes
-8ebf398 merge: feature/managed-android-runtime into main
-6cfb9dd feat(player): pin playback window on top
-7255e0e fix(play): support bilibili DASH spiders via mp4 fallback
-027e271 fix(player): show paused badge only after user pauses
-0c471b5 perf(search): parallelize and filter off-topic results
-51775c1 feat(player): show paused indicator over the video
+c51ed0e feat: episode download and EPG channel alias fallback
+c096003 feat(release): v0.4.0 with EPG, subtitles and live cache
+9caee03 feat: ASS subtitles, live disk cache, bilibili cookie for higher quality
+0d65ce7 docs(live): document EPG; stop showing loading after failure
+90bf576 feat(live): EPG current program and 12h schedule popover
+b27fe2a feat(subtitle): auto-load source-provided subtitles with VTT support
+42d08af feat(player): external SRT subtitles, live channel logos, clearer DASH error
+e4dda5d feat(release): v0.3.0 with changelog and tag-driven release workflow
+808d5c8 feat(player): manual line switch, single-episode controls, isolated test logs
+818b7de docs(agents): default to saia now that the quota doubled
 ```
 
 ---
@@ -39,7 +34,7 @@ e5e07c5 docs: rewrite README with dependencies and public-repo notes
 
 ```bash
 bash scripts/setup.sh            # 默认：装齐 SDK/AVD/Bridge + 构建 + 打包
-bash scripts/setup.sh --test     # 额外跑 121 个单测
+bash scripts/setup.sh --test     # 额外跑 146 个单测
 bash scripts/setup.sh --run      # 构建后直接运行
 bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 ```
@@ -57,7 +52,7 @@ bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 
 ```bash
 swift build -c release
-swift test                                   # 121 tests
+swift test                                   # 146 tests
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 ```
 
@@ -103,6 +98,11 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 - 首页豆瓣五排：正在热映（`cover.url`）、热门剧集、综艺、动漫、Top250；点海报全站搜索。
 - 全站搜索：只搜 `searchable=1`、并发 6、单站 12s、流式追加、按标题相关性过滤（过滤荐影等无关源）。
 - Spider 搜索兼容：三参/两参 × quick 四种重载依次尝试；空结果按“没搜到”显示。
+- 源不可用提示（2026-12-27）：`csp_` 源 categories/detail 返回空数据时提示「源不可用：接口返回空数据（源可能已失效、
+  站点接口与当前配置不匹配或缺少 ext 配置）」——jar 真缺类时 Bridge 返回 ok=false "class not found"（走错误路径），
+  ok=true + 空数据是源侧问题，不再误导用户查 jar；全站搜索/海报搜索的单站失败/超时在结果区汇总
+  「N 个源不可用或超时」（悬停看每站原因，取消不计）；详情页接口失败透出原因 + 可重试；
+  浏览页无数据给明确空态。另修复两个空白屏：重点当前分类、清除搜索后。
 - 播放器：
   - 单击视频画面暂停/播放（激活点击、标题栏、控制条不触发）；
   - 暂停时显示 ⏸ 已暂停（仅用户暂停后）；
@@ -140,17 +140,15 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 
 ## 5. 已知问题 / 限制（下一步候选）
 
-1. **部分源搜索/详情仍为空**（源自身问题，非 App 崩溃）：
-   - 糯米：四种搜索重载都返回空，浏览正常；
-   - 玩偶哥哥、厂长：jar 类/站点接口与当前配置不匹配；
-   - 这类源应在 UI 给出“源不可用”提示而不是误导为 jar 缺失。
-2. **B 站只有 360P**：未接入 Cookie；高画质需要登录态与 WBI 签名。
-3. **DASH 通用性**：目前只对 B 站做了 mp4 回退；其他 DASH 源仍会提示不支持。
-4. **托管运行时冷启动慢**：首次 jar 源要等模拟器/Bridge；设置里可开「启动时预热」。
-5. **直播限制**：只支持 `lives` 的在线 m3u/txt 列表或内联 `channels`；spider 动态直播、EPG 节目单、
-   回看与频道台标未做；非 http(s) 地址（如 `proxy://`）只提示不支持。
-6. **未做**：小程序框架、网盘/登录类源、正式签名与 Release 分发。
-7. **版本 0.4.0**：已 bump + 打 tag `v0.4.0`；CI 出包见 `.github/workflows/build-macos.yml`。
+1. **部分源自身失效/返回空**（源侧问题，非 App 崩溃）：糯米四种搜索重载都返回空（浏览正常）、
+   玩偶哥哥/厂长站点接口与当前配置不匹配等。UI 已给出「源不可用」提示与换源建议（2026-12-27），
+   无需再改 UI；源恢复后自动恢复正常。
+2. **DASH 通用性**：目前只对 B 站做了 mp4 回退；其他 DASH 源仍会提示不支持。
+3. **托管运行时冷启动慢**：首次 jar 源要等模拟器/Bridge；设置里可开「启动时预热」。
+4. **直播限制**：只支持 `lives` 的在线 m3u/txt 列表或内联 `channels`；spider 动态直播、EPG 回看未做
+   （EPG 当前节目/节目单与频道台标已实现）；非 http(s) 地址（如 `proxy://`）只提示不支持。
+5. **未做**：小程序框架、网盘/登录类源、正式签名与 Release 分发。
+6. **版本 0.4.0**：已 bump + 打 tag `v0.4.0`；CI 出包见 `.github/workflows/build-macos.yml`。
 
 ---
 
@@ -174,8 +172,8 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 | 现象 | 先看 |
 |---|---|
 | 所有 jar 源同时打不开 | 模拟器 DNS 失效：设置里重启运行时；或运行 `install-android-runtime.sh` 检查组件 |
-| 某个源空数据/详情空 | 该源 jar/类/接口失效，换源；看日志 `Bridge←` 行 |
-| 搜索结果少 | 该源搜索重载/超时；看 `🔎 搜索…`、`✅ 命中`、`⏭ 过滤` 日志 |
+| 某个源空数据/详情空 | UI 会提示「源不可用」；该源失效或接口与配置不匹配，换源；看日志 `Bridge←` 行 |
+| 搜索结果少 | 该源搜索重载/超时；看 `🔎 …失败` 与 `⚠️ 海报搜索 …不可用/超时` 日志；UI 结果区有不可用源汇总 |
 | 播放黑屏 | 换线路；看 `▶ play`、`item.status`、`accessLog` |
 | 直播没有频道/加载失败 | 确认配置 `lives` 的 url 是 http(s) 在线 txt/m3u；看日志 `📺 直播源`、`❌ 直播源加载失败` |
 | 某个直播频道播不了 | 该频道多条线路会自动回退；全失败→换台或刷新列表（源自身失效常见） |
