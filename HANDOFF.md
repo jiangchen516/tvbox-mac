@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-12-27 ｜ 分支：`main` ｜ 版本：0.4.0 ｜ 测试：205/205
+> 更新时间：2026-12-27 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：205/205
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -220,7 +220,8 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 6. **未做**：小程序框架、网盘/登录类源、正式签名与 Release 分发。
 7. **JS Spider 范围**：只认全局的 `search_video` / `home_video` / `detail_video` / `play_video`；
    ES module 脚本（`export default`，如 drpy 类）未实现。
-8. **版本 0.4.0**：已 bump + 打 tag `v0.4.0`；CI 出包见 `.github/workflows/build-macos.yml`。
+8. **版本 0.5.0**：2026-12-27 已 bump，还没打 tag、没推送，先日常使用一天再发布。推送 `v*` tag 会自动构建并公开发布
+   （`.github/workflows/build-macos.yml`）；发布时把 CHANGELOG 里的「未发布」换成日期。上一个发布版是 `v0.4.0`。
 
 ---
 
