@@ -98,4 +98,30 @@ final class ConfigLoaderTests: XCTestCase {
         XCTAssertEqual(reloaded[0].loaded.name, "测试站")
         XCTAssertEqual(reloaded[0].loaded.config.sites.first?.key, "k")
     }
+
+    /// 刷新期间用户停用、删除了配置：写回内容时不能把它重新启用或加回来，也不能打乱列表顺序
+    func testRefreshedContentKeepsWhatTheUserChangedMeanwhile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tvbox-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigStore(directory: directory)
+        func config(_ site: String) -> TVBoxConfig { TVBoxConfig(sites: [Site(name: site, api: "https://e.example/api")]) }
+        let first = LoadedConfig(name: "甲", url: "https://e.example/a.json", config: config("旧"))
+        let second = LoadedConfig(name: "乙", url: "https://e.example/b.json", config: config("乙"))
+        try await store.add(first)
+        try await store.add(second)
+
+        try await store.setEnabled(id: first.id, enabled: false)
+        let updated = try await store.updateContent(of: first, to: config("新"))
+        var entries = await store.load()
+        XCTAssertTrue(updated)
+        XCTAssertEqual(entries.map(\.loaded.name), ["甲", "乙"])
+        XCTAssertEqual(entries.first?.loaded.enabled, false)
+        XCTAssertEqual(entries.first?.loaded.config.sites.first?.name, "新")
+
+        try await store.remove(id: first.id)
+        let gone = try await store.updateContent(of: first, to: config("更新"))
+        entries = await store.load()
+        XCTAssertFalse(gone)
+        XCTAssertEqual(entries.map(\.loaded.name), ["乙"])
+    }
 }

@@ -61,7 +61,7 @@ public enum AndroidDexBridgeTransportError: LocalizedError, Sendable {
     }
 }
 
-private struct BridgeInvokeRequest: Encodable {
+struct BridgeInvokeRequest: Encodable {
     let configurationID: String
     let hosts: [String]
     let siteKey: String
@@ -77,16 +77,17 @@ private struct BridgeInvokeRequest: Encodable {
     let providerOwnerID: String
 
     init(request: AndroidDexBridgeRequest) {
-        // Bridge 按 configurationID + siteKey 缓存 spider 实例。固定写成一个
-        // tvboxmac-default 会让 30 份配置、1771 个站点互相污染：同名 Wogg/Nmyswv
-        // 切换后可能复用旧 jar/旧 ext，Android 端通常每份配置使用独立 ID。
         let scope = Self.scope(for: request.site)
-        configurationID = "tvboxmac-\(scope)"
+        // Bridge 把 configurationID/hosts 变化当作「切换配置」，要等所有进行中的调用结束才继续。
+        // hosts 恒为空、没有可切换的内容，所以全部用同一个 ID，各源才能并行。
+        // spider 实例按 jar 地址 + siteKey 缓存，与这个 ID 无关。
+        configurationID = "tvboxmac"
         hosts = []
         siteKey = request.site.key.isEmpty ? request.site.api : request.site.key
         api = request.site.api
         ext = request.site.ext.map { value in
-            if case .string(let string) = value { return string }
+            // 源会拿它直接拼网址，配置里前后多出的空格要去掉
+            if case .string(let string) = value { return string.trimmingCharacters(in: .whitespacesAndNewlines) }
             return String(data: (try? JSONEncoder().encode(value)) ?? Data(), encoding: .utf8) ?? ""
         } ?? ""
         jarURL = request.site.jar ?? ""

@@ -97,6 +97,14 @@ public actor ManagedAndroidRuntimeController {
         try await waitForBridgeHealth()
     }
 
+    /// Bridge 没有应答时重新启动它（不动模拟器）；已经恢复就什么都不做
+    public func reviveBridge() async throws {
+        if await bridgeIsHealthy() { return }
+        PlayerLog.append("♻️ Bridge 没有应答（多半是某个源的 jar 崩溃），重新启动它")
+        _ = try runADB(["shell", "am", "start", "-n", "com.okvideomac.dexbridge/.BridgeActivity"])
+        try await waitForBridgeHealth()
+    }
+
     public func stop() {
         guard let process = emulatorProcess else { return }
         if process.isRunning {
@@ -173,19 +181,18 @@ public actor ManagedAndroidRuntimeController {
     }
 
     private func waitForBridgeHealth() async throws {
-        let url = URL(string: "http://127.0.0.1:\(hostBridgePort)/health")!
         for _ in 0..<30 {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 2
-            if let (data, response) = try? await URLSession.shared.data(for: request),
-               let http = response as? HTTPURLResponse,
-               http.statusCode == 200,
-               String(data: data, encoding: .utf8)?.contains("\"ok\":true") == true {
-                return
-            }
+            if await bridgeIsHealthy() { return }
             try await Task.sleep(nanoseconds: 500_000_000)
         }
         throw AndroidRuntimeControllerError.bridgeHealthTimeout
+    }
+
+    private func bridgeIsHealthy() async -> Bool {
+        let url = URL(string: "http://127.0.0.1:\(hostBridgePort)/health")!
+        guard let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 2)),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        return String(data: data, encoding: .utf8)?.contains("\"ok\":true") == true
     }
 
     private func runADB(

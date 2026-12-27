@@ -5,13 +5,16 @@ import XCTest
 
 /// 只监听 127.0.0.1 的极简 HTTP 服务，记录收到的请求。
 /// AVPlayer 的请求不经过 URLSession，URLProtocol 拦不到，只能用真实连接观察。
-private final class LoopbackServer: @unchecked Sendable {
+final class LoopbackServer: @unchecked Sendable {
     struct Request { let target: String; let headers: [String: String] }
 
     private let listener: NWListener
     private let queue = DispatchQueue(label: "loopback-server")
     private let body: @Sendable (String) -> String?
     private var requests: [Request] = []
+
+    /// body 返回它表示不应答、直接断开连接
+    static let hangUp = "<hang up>"
 
     /// - Parameter body: 请求路径 → 响应内容；nil 回 404
     init(body: @escaping @Sendable (String) -> String?) throws {
@@ -57,6 +60,7 @@ private final class LoopbackServer: @unchecked Sendable {
             }
             requests.append(Request(target: target, headers: headers))
             let text = body(target)
+            if text == Self.hangUp { return connection.cancel() }
             let head = "HTTP/1.1 \(text == nil ? "404 Not Found" : "200 OK")\r\nContent-Type: application/vnd.apple.mpegurl\r\n"
                 + "Content-Length: \(text?.utf8.count ?? 0)\r\nConnection: close\r\n\r\n"
             connection.send(content: Data((head + (text ?? "")).utf8), completion: .contentProcessed { _ in connection.cancel() })
@@ -90,6 +94,26 @@ final class PlayerRequestTests: XCTestCase {
         let segment = await server.request { $0.target.hasPrefix("/proxy?") }
         XCTAssertEqual(segment?.target, "/proxy?mediaSessionID=abc&do=seg&n=0")
         XCTAssertEqual(server.count(of: "/proxy/media/abc"), 1)
+    }
+
+    /// 时长要等服务器给出播放列表才知道，不能在主线程上干等：服务器慢时整个窗口会卡住，12 秒换线路也不会触发
+    func testSlowServerDoesNotFreezeTheMainThread() async throws {
+        let server = try LoopbackServer { _ in Thread.sleep(forTimeInterval: 2); return nil }
+        let port = await server.start()
+        defer { server.stop() }
+        let controller = PlayerController()
+        defer { controller.stop() }
+
+        controller.play(url: URL(string: "http://127.0.0.1:\(port)/slow.m3u8")!)
+
+        var longestGap = 0.0, last = Date()
+        let end = Date().addingTimeInterval(1.5)
+        while Date() < end {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            longestGap = max(longestGap, Date().timeIntervalSince(last))
+            last = Date()
+        }
+        XCTAssertLessThan(longestGap, 1)
     }
 
     /// 本机其他 HLS 代理（常见于自建直播）的相对路径分片仍由 AVPlayer 直接请求，不能被 Bridge 的处理截走

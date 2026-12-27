@@ -346,6 +346,12 @@ public struct LoadedConfig: Codable, Sendable, Identifiable {
     public func resolvedGlobalSpiderURL() -> String? {
         resolveSpiderURL(config.spider, against: url)
     }
+
+    /// 同 resolvedGlobalSpiderURL，但保留「;md5;校验值」：安卓运行时靠它发现 jar 更新
+    public func resolvedGlobalJar() -> String? {
+        guard let url = resolvedGlobalSpiderURL(), let spider = config.spider else { return nil }
+        return url + (spider.range(of: ";md5;").map { spider[$0.lowerBound...] } ?? "")
+    }
 }
 
 /// 解析配置级 spider/jar 地址：剥 ";md5;hash" 后缀；相对路径相对配置 URL 的目录解析

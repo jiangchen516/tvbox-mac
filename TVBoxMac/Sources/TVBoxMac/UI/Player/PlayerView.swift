@@ -725,7 +725,7 @@ struct PlayerView: View {
                 // 预检：Bridge 代理地址先确认能出播放列表。死链、403、以及
                 // “代理把一条上游直链当播放列表返回”的情况在这里立即判定，
                 // 不用等 AVPlayer 的 12 秒兜底。
-                let playable = try await appState.streamPreflight.prepare(url, headers: headers)
+                let playable = try await appState.streamPreflight.prepare(url, headers: headers, original: resolution.original)
                 PlayerLog.append("✔ 播放预检通过（\(playable == url ? "代理播放列表" : "上游直链")）")
                 controller.play(url: playable, headers: headers, resumeAt: resumeAt,
                                 autoPlay: autoPlay, retryWhilePaused: retryWhilePaused)

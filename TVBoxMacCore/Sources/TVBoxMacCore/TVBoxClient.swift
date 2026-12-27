@@ -58,7 +58,7 @@ public actor TVBoxClient {
         // （实测：摸鱼配置的 qiniu jar 盖掉饭太硬的 fan.txt → Guard 站点全空）
         var resolved = configs
         for i in resolved.indices {
-            guard let spiderURL = resolved[i].resolvedGlobalSpiderURL() else { continue }
+            guard let spiderURL = resolved[i].resolvedGlobalJar() else { continue }
             for j in resolved[i].config.sites.indices {
                 let s = resolved[i].config.sites[j]
                 let jarEmpty = s.jar == nil || s.jar?.isEmpty == true
@@ -132,6 +132,12 @@ public actor TVBoxClient {
         }
     }
 
+    /// 等该站点依赖的运行时就绪。安卓运行时冷启动要二十多秒，限时的调用要先等它，再开始计时。
+    public func prepare(for site: Site) async throws {
+        guard site.type == 3 || site.api.lowercased().hasPrefix("csp_") else { return }
+        try await managedAndroidSpider?.prepare()
+    }
+
     public func search(site: Site, keyword: String, page: Int) async throws -> VodPage {
         try await client(for: site).search(site: site, keyword: keyword, page: page)
     }
@@ -177,11 +183,14 @@ public struct PlayResolution: Sendable, Equatable {
     public let url: String
     public let subtitle: String?
     public let headers: [String: String]
+    /// 源处理前的原站播放列表地址（源给出时）
+    public let original: URL?
 
-    public init(url: String, subtitle: String? = nil, headers: [String: String] = [:]) {
+    public init(url: String, subtitle: String? = nil, headers: [String: String] = [:], original: URL? = nil) {
         self.url = url
         self.subtitle = subtitle
         self.headers = headers
+        self.original = original
     }
 }
 

@@ -34,6 +34,33 @@ private actor CancelledDexTransport: AndroidDexBridgeTransport {
     }
 }
 
+private actor PreparedTransport: AndroidDexBridgeTransport {
+    private(set) var prepared = 0
+    func prepare() async throws { prepared += 1 }
+    func send(_ request: AndroidDexBridgeRequest) async throws -> AndroidDexBridgeResponse {
+        AndroidDexBridgeResponse(id: request.id, ok: true)
+    }
+}
+
+/// 按 B 站公开接口的真实格式应答；和真的一样，拒绝没带 Cookie 却自称浏览器的详情请求
+private struct BilibiliHTTP: HTTPFetching {
+    func get(_ url: URL, headers: [String: String]?) async throws -> (data: Data, response: HTTPResponse) {
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+        if url.path.hasSuffix("/view"), value("bvid") == "BV1MJS5z8EwS" {
+            guard headers?["User-Agent"]?.contains("Mozilla") == false else {
+                return (Data("<!DOCTYPE html>".utf8), HTTPResponse(url: url, statusCode: 412))
+            }
+            return (Data(##"{"code":0,"data":{"aid":117,"title":"小学数学","pic":"http://i.example/a.jpg","desc":"简介","owner":{"name":"老师"},"pages":[{"cid":101,"part":"第一课 1#2"},{"cid":202,"part":"第二课"}]}}"##.utf8),
+                    HTTPResponse(url: url, statusCode: 200))
+        }
+        if url.path.hasSuffix("/playurl"), value("avid") == "117", let cid = value("cid") {
+            return (Data(#"{"data":{"durl":[{"url":"https://upos.bilivideo.example/\#(cid).mp4"}]}}"#.utf8), HTTPResponse(url: url, statusCode: 200))
+        }
+        return (Data(), HTTPResponse(url: url, statusCode: 404))
+    }
+}
+
 private struct FakeBiliHTTP: HTTPFetching {
     let data: Data
     func get(_ url: URL, headers: [String: String]?) async throws -> (data: Data, response: HTTPResponse) {
@@ -219,9 +246,10 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
         let episode = Episode(title: "第一集", url: "484442726+1080050195+32:16+清晰 480P:流畅 360P",
                               group: "B站", index: 0)
 
-        let resolved = try await client.resolvePlayUrl(site: site, vod: vod, episode: episode)
+        let resolved = try await client.resolvePlay(site: site, vod: vod, episode: episode)
 
-        XCTAssertEqual(resolved, "https://upos.example/1080050195-1-16.mp4")
+        XCTAssertEqual(resolved.url, "https://upos.example/1080050195-1-16.mp4")
+        XCTAssertEqual(resolved.headers["Referer"], "https://www.bilibili.com/")
     }
 
     /// 公网直链由播放器自己请求：源在 header 里要求的头必须交出去，否则 CDN 回 403/404。
@@ -241,6 +269,107 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
                 episode: Episode(title: "1", url: "id", group: "g", index: 0))
             XCTAssertEqual(result.headers, ["User-Agent": "UA/1 (a; b)", "Referer": "https://r.example/"])
         }
+    }
+
+    /// danmaku 字段里带着源处理前的播放列表地址，实测两种形态：直接给出，或再包一层模拟器内的代理
+    func testPlayKeepsTheOriginalPlaylistAddress() async throws {
+        let shapes = [
+            "http://127.0.0.1:9979/proxy?do=danmu&act=&url=https%3A%2F%2Fcdn.example%2Fa%2Findex.m3u8",
+            "http://127.0.0.1:9979/proxy?do=danmu&act=&url=http%3A%2F%2F127.0.0.1%3A9979%2Fproxy%3Fdo%3Dm3u8%26url%3Dhttps%253A%252F%252Fcdn.example%252Fa%252Findex.m3u8"
+        ]
+        for danmaku in shapes {
+            let original = try await originalAddress(danmaku: .string(danmaku))
+            XCTAssertEqual(original?.absoluteString, "https://cdn.example/a/index.m3u8")
+        }
+    }
+
+    /// 没有弹幕字段、或里面不是网址时，不能编出一个地址
+    func testPlayWithoutAnOriginalAddress() async throws {
+        for danmaku: JSONValue in [.null, .string(""), .string("http://127.0.0.1:9979/proxy?do=danmu&act=&url=")] {
+            let original = try await originalAddress(danmaku: danmaku)
+            XCTAssertNil(original)
+        }
+    }
+
+    private func originalAddress(danmaku: JSONValue) async throws -> URL? {
+        let transport = FakeDexTransport(response: AndroidDexBridgeResponse(
+            id: "1", ok: true,
+            data: .object(["url": .string("http://127.0.0.1:9978/proxy/media/abc"), "danmaku": danmaku])
+        ))
+        return try await ManagedAndroidSpiderClient(transport: transport).resolvePlay(
+            site: Site(name: "测试", api: "csp_Test", type: 3), vod: Vod(vod_id: 1, vod_name: "v"),
+            episode: Episode(title: "1", url: "id", group: "g", index: 0)).original
+    }
+
+    /// 限时搜索先等安卓运行时就绪再计时；不走安卓的站点不能因此拉起模拟器
+    func testOnlyAndroidSourcesWaitForTheRuntime() async throws {
+        let transport = PreparedTransport()
+        let client = TVBoxClient(managedAndroidSpider: ManagedAndroidSpiderClient(transport: transport))
+        try await client.prepare(for: Site(name: "接口站", api: "https://e.example/api", type: 1))
+        var count = await transport.prepared
+        XCTAssertEqual(count, 0)
+        try await client.prepare(for: Site(name: "jar 源", api: "csp_Test", type: 3))
+        count = await transport.prepared
+        XCTAssertEqual(count, 1)
+    }
+
+    /// 源站偶尔没应答时，有的源回空列表，有的回空文本：两种都要重试一次
+    func testEmptyAnswerIsRetriedLikeAnEmptyList() async throws {
+        func answer(_ data: JSONValue) -> AndroidDexBridgeResponse { AndroidDexBridgeResponse(id: "1", ok: true, data: data) }
+        let categories = answer(.object(["class": .array([.object(["type_id": .string("1"), "type_name": .string("榜")])])]))
+        let list = answer(.object(["list": .array([.object(["vod_id": .string("a"), "vod_name": .string("歌")])])]))
+        let transport = FakeDexTransport(responses: [categories, answer(.string("")), answer(.null), categories, list])
+        let page = try await ManagedAndroidSpiderClient(transport: transport)
+            .browse(site: Site(name: "测试", api: "csp_Test", type: 3), category: "榜", page: 1)
+        XCTAssertEqual(page.list.map(\.vod_name), ["歌"])
+    }
+
+    /// 音乐源常给 parse=1，地址却已经是音频文件：直接播放，不要当网页去找视频
+    func testMediaFileMarkedForParsingIsPlayedDirectly() async throws {
+        let resolution = try await resolve(["url": .string("https://cdn.example/a_b.mp3"), "parse": .number(1)])
+        XCTAssertEqual(resolution.url, "https://cdn.example/a_b.mp3")
+    }
+
+    /// 源自己说明了原因（如「比赛尚未开始」）时要原样告诉用户
+    func testTheSourcesOwnExplanationIsShown() async throws {
+        let answer: [String: JSONValue] = ["list": .array([]), "msg": .string("比赛尚未开始"), "parse": .number(0)]
+        do { _ = try await resolve(answer); XCTFail("应当抛错") } catch { XCTAssertEqual(error.localizedDescription, "比赛尚未开始") }
+        let transport = FakeDexTransport(response: AndroidDexBridgeResponse(id: "1", ok: true, data: .object(answer)))
+        do {
+            _ = try await ManagedAndroidSpiderClient(transport: transport).detail(site: Site(name: "测试", api: "csp_Test", type: 3), vodId: "1")
+            XCTFail("应当抛错")
+        } catch { XCTAssertEqual(error.localizedDescription, "比赛尚未开始") }
+    }
+
+    func testScriptSourcesAreNamedAsUnsupported() async throws {
+        let transport = FakeDexTransport(response: AndroidDexBridgeResponse(
+            id: "1", ok: false, error: "IllegalArgumentException: Only csp_ Java/Dex APIs are allowed"))
+        do {
+            _ = try await ManagedAndroidSpiderClient(transport: transport).categories(site: Site(name: "测试", api: "https://e.example/drpy2.min.js", type: 3))
+            XCTFail("应当抛错")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("JS"), error.localizedDescription) }
+    }
+
+    /// B 站拒绝没有登录 Cookie 的 jar，详情必然失败；改用 B 站公开接口取分集，再用已有的 mp4 方式播放
+    func testBilibiliTitlesOpenWithoutTheJar() async throws {
+        let transport = FakeDexTransport(response: AndroidDexBridgeResponse(
+            id: "1", ok: false, error: "JsonSyntaxException: Expected BEGIN_OBJECT but was STRING at line 1 column 1 path $"))
+        let http = BilibiliHTTP()
+        let client = ManagedAndroidSpiderClient(transport: transport, http: http), site = Site(name: "哔哩", api: "csp_Bili", type: 3)
+        let vod = try await client.detail(site: site, vodId: "BV1MJS5z8EwS@117850345838823")
+        XCTAssertEqual(vod.vod_name, "小学数学")
+        let episodes = vod.episodes(group: try XCTUnwrap(vod.playGroups.first))
+        XCTAssertEqual(episodes.map(\.title), ["第一课 1 2", "第二课"])
+        let resolution = try await client.resolvePlay(site: site, vod: vod, episode: episodes[1])
+        XCTAssertEqual(resolution.url, "https://upos.bilivideo.example/202.mp4")
+        XCTAssertEqual(resolution.headers["Referer"], "https://www.bilibili.com/")   // 不带会被视频服务器回 403
+    }
+
+    private func resolve(_ answer: [String: JSONValue]) async throws -> PlayResolution {
+        let transport = FakeDexTransport(response: AndroidDexBridgeResponse(id: "1", ok: true, data: .object(answer)))
+        return try await ManagedAndroidSpiderClient(transport: transport).resolvePlay(
+            site: Site(name: "测试", api: "csp_Test", type: 3), vod: Vod(vod_id: 1, vod_name: "v"),
+            episode: Episode(title: "1", url: "id", group: "g", index: 0))
     }
 
     func testPlayResponseRequiresUrl() async throws {

@@ -55,6 +55,17 @@ AVD（手动创建）→ headless 模拟器启动（M3 上约 5 秒 boot）
    所以转发 9979 没用。播放列表里的 `127.0.0.1:9979/proxy?…` 要改写成
    `127.0.0.1:19978/proxy?mediaSessionID=<id>&…`（id 即 `/proxy/media/<id>`，2 小时有效，每次访问续期）。
    实测同一分片：9979 拒绝连接、19979 返回 410、19978 + 会话 id 返回正常 MPEG-TS。
+6. **configurationID 要共用**（2026-12-27）：Bridge 的 `ConfigurationHostPolicy` 在整个 spider 调用期间持有读锁，
+   configurationID 或 hosts 变化时要拿写锁，即等所有进行中的调用结束。每个源各用一个 ID 会让所有源串行执行
+   （线程转储里其余调用都停在 `ConfigurationHostPolicy.acquire`）。
+7. **模拟器能启动不代表能上网**（2026-12-27）：断网时 Bridge 的 `/health` 照常返回 ok，源则瞬间返回空数据或崩溃。
+   `/v1/media?url=…` 可以当探针：正常 200，断网时立即 502。
+8. **jar 缓存**（2026-12-27）：Bridge 以整个 `jarURL` 为键缓存 jar，不会自己检查更新；`#` 后面的部分不会发给服务器，
+   可以当版本号。`jarURL` 带 `;md5;校验值` 时 Bridge 会核对，不符就先删掉缓存文件再重新下载，仍不符则报
+   `DEX package MD5 mismatch`。同一个 Bridge 进程里新旧两个版本可以并存，浏览和播放都正常。
+9. **一个源能弄崩整个 Bridge**（2026-12-27）：所有 jar 跑在同一个进程里，后台线程的未捕获异常会结束进程。实测
+   `csp_PanMarket` 读取 Wi-Fi 信息，而 Bridge 没有声明 `ACCESS_WIFI_STATE`（网盘类源的播放也因此失败）。崩溃后进程会
+   被系统拉起，但 HTTP 服务不会；再执行一次 `am start` 半秒内恢复。
 
 ### jar 类名不匹配（重要发现）
 

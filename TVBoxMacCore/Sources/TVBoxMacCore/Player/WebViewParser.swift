@@ -22,9 +22,8 @@ final class WebViewParser: NSObject, WKScriptMessageHandler {
 
     /// 加载 jx 页面并等待真流 URL（默认 15s 超时）
     func resolve(_ pageURL: URL, timeout: TimeInterval = 15) async throws -> URL {
-        if continuation != nil {
-            throw ParseError(message: "已有网页解析进行中")
-        }
+        // 用户在上一部还没解析完时换了一部：以新的为准
+        finish(.failure(ParseError(message: "已换成新的网页解析")))
         return try await withCheckedThrowingContinuation { cont in
             continuation = cont
             captured = nil   // 上一个页面的结果；不清掉，后续解析会一直等到超时
@@ -80,8 +79,8 @@ final class WebViewParser: NSObject, WKScriptMessageHandler {
     }
 
     /// URL（或其查询参数）指向媒体流
-    static func isMediaURL(_ s: String) -> Bool {
-        guard let re = try? NSRegularExpression(pattern: "\\.(m3u8|mp4|flv)([?#&\"']|$)",
+    nonisolated static func isMediaURL(_ s: String) -> Bool {
+        guard let re = try? NSRegularExpression(pattern: "\\.(m3u8|mp4|flv|mp3|m4a|aac)([?#&\"']|$)",
                                                 options: .caseInsensitive) else { return false }
         return re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
     }

@@ -43,6 +43,16 @@ public actor ConfigStore {
         return entries
     }
 
+    /// 刷新完成后只替换内容。刷新要几秒，期间用户可能已经删掉或停用它：删掉的不写回，启用状态以当前为准。
+    /// - Returns: 配置是否还在
+    public func updateContent(of loaded: LoadedConfig, to config: TVBoxConfig) throws -> Bool {
+        var entries = load()
+        guard let i = entries.firstIndex(where: { $0.id == loaded.id }) else { return false }
+        entries[i].loaded.config = config
+        try save(entries)
+        return true
+    }
+
     @discardableResult
     public func remove(id: String) throws -> [StoredEntry] {
         var entries = load()

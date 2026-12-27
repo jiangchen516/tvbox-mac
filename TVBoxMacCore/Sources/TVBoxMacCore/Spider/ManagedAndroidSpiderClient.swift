@@ -35,13 +35,21 @@ public actor ManagedAndroidSpiderClient: VodFetching {
     private let guestProxyPort: Int
     private let hostProxyPort: Int
     private let http: HTTPFetching
+    private let defaults: UserDefaults
+    // 正在使用的 jar：配置里的地址 → 交给 Bridge 的地址（见 jarAddress）
+    private var jarsInUse: [String: String] {
+        get { defaults.dictionary(forKey: "tvboxmac.jarsInUse") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "tvboxmac.jarsInUse") }
+    }
+    private var jarChecks: [String: Task<Void, Never>] = [:]
 
     public static let bilibiliUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
     public init(transport: any AndroidDexBridgeTransport,
                 guestProxyPort: Int = 9978, hostProxyPort: Int = 19978,
-                http: HTTPFetching = HttpClient()) {
+                http: HTTPFetching = HttpClient(), defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         self.transport = transport
         self.guestProxyPort = guestProxyPort
         self.hostProxyPort = hostProxyPort
@@ -50,6 +58,10 @@ public actor ManagedAndroidSpiderClient: VodFetching {
 
     public func setGlobalSpiderURL(_ url: String?) {
         globalSpiderURL = url
+    }
+
+    public func prepare() async throws {
+        try await transport.prepare()
     }
 
     public func categories(site: Site) async throws -> [String] {
@@ -87,11 +99,17 @@ public actor ManagedAndroidSpiderClient: VodFetching {
     }
 
                 private func browse(site: Site, categoryValue: String, page: Int, filter: Bool) async throws -> VodPage {
-                let data = try await call(operation: "browse", site: site, arguments: [
+                let data: Data
+                do {
+                    data = try await call(operation: "browse", site: site, arguments: [
                         "category": .string(categoryValue),
                         "page": .number(Double(page)),
                         "filter": .bool(filter)
-                ])
+                    ])
+                } catch where Self.isNoResultError(error) {
+                    // 空文本和空列表一样，交给上层重试
+                    return VodPage(page: page, pagecount: page, limit: 0, total: 0, list: [])
+                }
                 return try decodeSpiderPage(from: data, page: page, operation: "browse")
         }
 
@@ -166,6 +184,9 @@ public actor ManagedAndroidSpiderClient: VodFetching {
         if networkFailureSignatures.contains(where: { raw.localizedCaseInsensitiveContains($0) }) {
             return "模拟器网络异常（DNS/连接失败），请稍后重试"
         }
+        if raw.contains("Only csp_ Java") {
+            return "这个源是 JS 脚本（如 drpy），本应用还不支持"
+        }
         if raw.contains("Exception") || raw.contains("Error:") {
             return "源内部错误（spider 执行崩溃）：源可能已失效或存在 bug，请换源重试"
         }
@@ -180,9 +201,14 @@ public actor ManagedAndroidSpiderClient: VodFetching {
 
     public func detail(site: Site, vodId: String) async throws -> Vod {
         // vodId 保留原始形态：豆瓣类 Guard 源是复合字符串（"msearch:###名字###图片@headers"）
-        let data = try await call(operation: "detail", site: site,
-                                  arguments: ["vodId": .string(vodId)])
-        return try decodeDetailVod(from: data, site: site)
+        do {
+            let data = try await call(operation: "detail", site: site,
+                                      arguments: ["vodId": .string(vodId)])
+            return try decodeDetailVod(from: data, site: site)
+        } catch {
+            if let vod = await Self.bilibiliVod(id: vodId, http: http) { return vod }
+            throw error
+        }
     }
 
     /// detail 响应两种形态：直接 Vod，或 FongMi/CatVod 信封 {"list":[Vod,...]}。
@@ -190,12 +216,17 @@ public actor ManagedAndroidSpiderClient: VodFetching {
     /// 直接按 Vod 解码会得到全空字段 → 详情页「未知/空白/无链接」
     /// （实测日志：Bridge← detail OK {"list":[...]} 而 🎬 详情 未知 id=0）
     private func decodeDetailVod(from data: Data, site: Site) throws -> Vod {
-        struct DetailEnvelope: Decodable { let list: [Vod]? }
+        struct DetailEnvelope: Decodable { let list: [Vod]?; let msg: JSONValue? }
         // 信封优先判断——Vod 宽容解码的默认名是「未知」（非空），不能用名字判空
         if let env = try? decode(DetailEnvelope.self, from: data),
            let first = env.list?.first,
            first.vod_play_url != nil || first.vod_play_from != nil || first.vod_id != 0 {
             return first
+        }
+        // 没有内容，但源说明了原因（如「比赛尚未开始」）
+        if let env = try? decode(DetailEnvelope.self, from: data), env.list?.isEmpty == true,
+           let message = env.msg?.stringValue, !message.isEmpty {
+            throw ManagedAndroidSpiderError.invalidResponse(message)
         }
         if let vod = try? decode(Vod.self, from: data) {
             return vod
@@ -211,13 +242,21 @@ public actor ManagedAndroidSpiderClient: VodFetching {
 
     /// 解析播放地址 + 源内置字幕（subtitle 字段）。
     public func resolvePlay(site: Site, vod: Vod, episode: Episode) async throws -> PlayResolution {
+        if episode.group == Self.bilibiliGroup {
+            guard let mp4 = await Self.bilibiliMP4URL(episode: episode, http: http) else {
+                throw ManagedAndroidSpiderError.invalidResponse("B 站没有给出可播放的地址（可能需要登录）")
+            }
+            return PlayResolution(url: mp4, headers: Self.bilibiliHeaders)
+        }
         let data = try await call(operation: "play", site: site, arguments: [
             "vod": try jsonValue(vod),
             "episode": try jsonValue(episode)
         ])
         let response = try decode(BridgePlayResponse.self, from: data)
+        var headers = response.requestHeaders
         guard var rawURL = response.bestURL else {
-            throw ManagedAndroidSpiderError.invalidResponse("播放响应缺少 url")
+            let message = response.msg?.stringValue ?? ""
+            throw ManagedAndroidSpiderError.invalidResponse(message.isEmpty ? "播放响应缺少 url" : message)
         }
         // B 站类 Spider 返回 DASH（url 是 [画质,地址,...] 数组 + application/dash+xml）。
         // AVPlayer 不支持 MPD、也不支持音视频分离的 DASH，这里改用 B 站 playurl
@@ -226,6 +265,7 @@ public actor ManagedAndroidSpiderClient: VodFetching {
             if let mp4 = await Self.bilibiliMP4URL(episode: episode, http: http) {
                 PlayerLog.append("▶ B站 DASH → mp4 回退: \(mp4.prefix(90))")
                 rawURL = mp4
+                headers.merge(Self.bilibiliHeaders) { _, required in required }
             } else if Self.looksLikeBilibiliDASH(episode: episode) {
                 throw ManagedAndroidSpiderError.invalidResponse(
                     "该视频只提供 DASH 流（AVPlayer 不支持），且 B 站 mp4 回退失败（可能需要登录）")
@@ -238,7 +278,8 @@ public actor ManagedAndroidSpiderClient: VodFetching {
         // （host 19978 → guest 9978）访问——改写为主机侧端口，否则连不上（实测 -1004）
         // parse=1 → jx 解析页（网页 URL，Dm84Guard 类源）——webview 解析出真流
         // （手机端 FongMi 的 parse 子系统做法；webview 加载页面 + JS 捕获真 m3u8）
-        if Self.isParseOne(response.parse) {
+        // 音乐源常标 parse=1，地址却已经是音频文件，直接播放
+        if Self.isParseOne(response.parse), !WebViewParser.isMediaURL(rawURL) {
             PlayerLog.append("🌐 parse=1：jx 页面，走 webview 解析")
             if let page = URL(string: rawURL) {
                 let real = try await WebViewParser.shared.resolve(page)
@@ -270,7 +311,40 @@ public actor ManagedAndroidSpiderClient: VodFetching {
                 with: "127.0.0.1:\(hostProxyPort)")
             PlayerLog.append("📝 源内置字幕: \(subtitleURL?.prefix(90) ?? "-")")
         }
-        return PlayResolution(url: hostPlayURL, subtitle: subtitleURL, headers: response.requestHeaders)
+        return PlayResolution(url: hostPlayURL, subtitle: subtitleURL, headers: headers,
+                              original: Self.originalURL(inDanmaku: response.danmaku))
+    }
+
+    private static let bilibiliGroup = "B站直连"
+    /// 视频服务器没有这个 Referer 会回 403，而且域名不固定（bilivideo、akamaized…），所以跟着地址一起给
+    private static let bilibiliHeaders = ["User-Agent": bilibiliUserAgent, "Referer": "https://www.bilibili.com/"]
+
+    /// B 站会拒绝没有登录 Cookie 的 jar（回一个网页，jar 随即崩溃），而公开接口不需要登录：
+    /// 自己取标题和分集，播放走下面的 mp4 方式，所以分集地址沿用 "avid+cid" 格式。
+    private static func bilibiliVod(id: String, http: HTTPFetching) async -> Vod? {
+        guard let bvid = id.range(of: "BV[0-9A-Za-z]{10}", options: .regularExpression),
+              let url = URL(string: "https://api.bilibili.com/x/web-interface/view?bvid=\(id[bvid])") else { return nil }
+        struct Response: Decodable {
+            struct Video: Decodable {
+                struct Owner: Decodable { let name: String? }
+                struct Page: Decodable { let cid: Int; let part: String? }
+                let aid: Int, title: String, pic: String?, desc: String?, owner: Owner?, pages: [Page]
+            }
+            let data: Video?
+        }
+        // 自称浏览器却不带 Cookie 会被 412 拒绝
+        guard let (data, _) = try? await http.get(url, headers: ["User-Agent": HTTPDefaults.defaultUA]),
+              let video = try? JSONDecoder().decode(Response.self, from: data).data else { return nil }
+        let episodes = video.pages.enumerated().map { index, page in
+            // # 和 $ 是剧集列表的分隔符
+            let title = (page.part ?? "").components(separatedBy: CharacterSet(charactersIn: "#$")).joined(separator: " ")
+            return "\(title.isEmpty ? "第 \(index + 1) 集" : title)$\(video.aid)+\(page.cid)"
+        }
+        var vod = Vod(vod_id: 0, vod_name: video.title, vod_pic: video.pic, vod_director: video.owner?.name,
+                      vod_content: video.desc, vod_play_from: bilibiliGroup, vod_play_url: episodes.joined(separator: "#"))
+        vod.vodIdString = id
+        PlayerLog.append("▶ B站详情改用公开接口：\(video.pages.count) 集")
+        return vod
     }
 
     /// B 站剧集 url 形如 "avid+cid+…"；非 B 站 DASH 没有 mp4 回退可试。
@@ -287,10 +361,7 @@ public actor ManagedAndroidSpiderClient: VodFetching {
         // 设置里填了 SESSDATA 才尝试 1080P（qn=80）；匿名只能 360P
         let sessdata = (UserDefaults.standard.string(forKey: "tvboxmac.bilibiliSESSDATA") ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        var headers = [
-            "Referer": "https://www.bilibili.com/",
-            "User-Agent": bilibiliUserAgent
-        ]
+        var headers = bilibiliHeaders
         if !sessdata.isEmpty { headers["Cookie"] = "SESSDATA=\(sessdata)" }
 
         struct Resp: Decodable {
@@ -318,17 +389,15 @@ public actor ManagedAndroidSpiderClient: VodFetching {
         return nil
     }
 
-    /// 从 danmaku 字段提取内层 m3u8 代理 URL：
-    /// "http://.../proxy?do=danmu&act=&url=<url编码的 http://.../proxy?do=m3u8&url=...&headers=...>"
-    private static func extractProxyM3u8(from danmaku: String) -> String? {
-        guard let comps = URLComponents(string: danmaku),
-              let outer = comps.queryItems?.first(where: { $0.name == "url" })?.value,
-              let inner = URLComponents(string: outer) else { return nil }
-        // 内层须是 proxy?do=m3u8 形状
-        guard inner.path.contains("/proxy"),
-              (inner.queryItems?.first(where: { $0.name == "do" })?.value ?? "").lowercased() == "m3u8"
-        else { return nil }
-        return outer
+    /// 源处理前的原站播放列表地址。弹幕地址里带着它，逐层剥掉模拟器内的代理：
+    /// "http://127.0.0.1:9979/proxy?do=danmu&act=&url=<原地址，或 http://127.0.0.1:9979/proxy?do=m3u8&url=<原地址>>"
+    private static func originalURL(inDanmaku danmaku: String?) -> URL? {
+        var address = danmaku.flatMap { URLComponents(string: $0) }
+        while let proxy = address, proxy.host == "127.0.0.1" {
+            address = proxy.queryItems?.first { $0.name == "url" }?.value.flatMap { URLComponents(string: $0) }
+        }
+        guard let scheme = address?.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return nil }
+        return address?.url
     }
 
     private static func isCancellation(_ error: Error) -> Bool {
@@ -345,6 +414,47 @@ public actor ManagedAndroidSpiderClient: VodFetching {
     ) async throws -> Response {
         try decode(Response.self, from: try await call(operation: operation, site: site,
                                                         arguments: arguments))
+    }
+
+    /// 交给 Bridge 的 jar 地址。
+    ///
+    /// 配置把 jar 写成「地址;md5;校验值」，作者更新 jar 时往往只换校验值；Bridge 却按地址缓存，不会重新下载。
+    /// 所以把校验值接在 # 后面（不会发给服务器）：校验值一变就是另一个缓存文件，旧文件还留着。
+    /// 新版本核对无误才换过去；校验值写错、CDN 还没更新或服务器下线时继续用手头的，下次启动再试。
+    private func jarAddress(for jar: String) async -> String {
+        let parts = jar.components(separatedBy: ";md5;")
+        let url = parts[0], inUse = jarsInUse[url]
+        let md5 = parts.dropFirst().joined().trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard md5.count == 32, md5.allSatisfy(\.isHexDigit) else { return inUse ?? url }
+        let wanted = "\(url)#\(md5)"
+        guard inUse != wanted else { return wanted }
+        let check = jarChecks[wanted] ?? Task { await switchJar(url, to: wanted, md5: md5) }
+        jarChecks[wanted] = check
+        // 只在第一次用这个 jar 时等结果；否则先用手头的，不耽误用户
+        if inUse == nil { await check.value }
+        return jarsInUse[url] ?? url
+    }
+
+    /// 让 Bridge 下载、核对并装载新版本，成功才换过去。
+    /// 请求里的类名并不存在：Bridge 会先备好 jar，找不到类只当作空源，不会访问任何站点。
+    private func switchJar(_ url: String, to address: String, md5: String) async {
+        let probe = Site(name: "jar", api: "csp_TVBoxMacJarCheck", type: 3, jar: "\(address);md5;\(md5)")
+        var failure: String?
+        do {
+            let response = try await transport.send(AndroidDexBridgeRequest(operation: "init", site: probe))
+            if !response.ok { failure = response.error ?? "未知错误" }
+        } catch {
+            failure = error.localizedDescription
+        }
+        if let failure {
+            PlayerLog.append("📦 配置里的 jar 版本用不了，继续用手头的: \(failure.prefix(200))")
+            if jarsInUse[url] == nil { jarsInUse[url] = url }
+            return
+        }
+        jarsInUse[url] = address
+        categoryIDs.removeAll()   // 新 jar 的分类 id 可能不同
+        categoryNames.removeAll()
+        PlayerLog.append("📦 jar 已换成配置里的版本（校验值 \(md5.prefix(8))…）")
     }
 
     private func call(
@@ -369,6 +479,7 @@ public actor ManagedAndroidSpiderClient: VodFetching {
             // 某些配置把多个 Guard 类放在不同 jar 中，不能统一回退到第一份配置的 jar。
             resolvedSite.jar = resolvedSite.spider ?? globalSpiderURL
         }
+        if let jar = resolvedSite.jar { resolvedSite.jar = await jarAddress(for: jar) }
         // 诊断日志：Bridge 请求（含 ext 预览——ext 是 Guard 源最常见的失败原因）
         let extPreview: String
         if case .string(let s)? = resolvedSite.ext { extPreview = String(s.prefix(120)) }
@@ -573,9 +684,11 @@ private struct CategoryResponse {
 }
 
 private struct BridgePlayResponse: Decodable {
-    let url: JSONValue
+    let url: JSONValue?
+    // 没有地址时源给的说明
+    let msg: JSONValue?
     let format: String?
-    // spider 代理 URL（9979 /proxy?do=m3u8&url=...&headers=...）
+    // 弹幕地址（9979 /proxy?do=danmu&url=...），里面带着原站播放列表地址
     let danmaku: String?
     // parse=1 → 返回的是 jx 解析页（网页 URL），需要 webview 解析真流
     let parse: JSONValue?

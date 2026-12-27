@@ -148,7 +148,8 @@ public final class PlayerController: ObservableObject {
             }
             // d.seconds.isFinite 同时排除 invalid(NaN) 与 indefinite(inf)
             // （不用 C 函数 CMTimeIsValid：部分工具链下该 C 符号导入异常）
-            if let d = s.player.currentItem?.asset.duration, d.seconds.isFinite {
+            // 不能读 asset.duration：它会同步等服务器响应，把主线程（整个窗口）卡住
+            if let d = s.player.currentItem?.duration, d.seconds.isFinite {
                 s.duration = d.seconds
             }
             // 缓冲跟踪：已缓冲前沿位置 + 是否还需缓冲（屏显用）

@@ -167,6 +167,7 @@ struct AllSitesSearchSheet: View {
 
     private func searchOne(site: Site, keyword kw: String) async -> SiteSearchOutcome {
         do {
+            try await appState.client.prepare(for: site)   // 安卓运行时的启动时间不算进单站超时
             let vods = try await withTimeout(seconds: perSiteTimeout) {
                 let page = try await appState.client.search(site: site, keyword: kw, page: 1)
                 return page.list

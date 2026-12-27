@@ -33,14 +33,15 @@ final class AppState: ObservableObject {
         configs.filter { $0.loaded.enabled }.flatMap { $0.loaded.config.sites }
     }
 
-    init() {
-        let (client, runtime) = Self.makeClient()
+    /// - Parameter backend: 取数客户端 + 安卓运行时；scripts/replay-check.sh 用它换成独立的模拟器
+    init(backend: (TVBoxClient, ManagedAndroidSpiderRuntime?)? = nil) {
+        let (client, runtime) = backend ?? Self.makeClient()
         self.client = client
         self.managedAndroidRuntime = runtime
         Task {
             await bootstrap()
             startAndroidRuntimePrewarmIfEnabled()
-            await refreshEnabledRemoteConfigsOnStartup()
+            await refreshEnabledRemoteConfigs()
         }
     }
 
@@ -116,7 +117,7 @@ final class AppState: ObservableObject {
         // 饭太硬的 fan.txt → DouDouGuard 等 Guard 站点全空）
         var bound = entries
         for i in bound.indices {
-            guard let spiderURL = bound[i].loaded.resolvedGlobalSpiderURL() else { continue }
+            guard let spiderURL = bound[i].loaded.resolvedGlobalJar() else { continue }
             for j in bound[i].loaded.config.sites.indices {
                 let s = bound[i].loaded.config.sites[j]
                 let jarEmpty = s.jar == nil || s.jar?.isEmpty == true
@@ -177,10 +178,12 @@ final class AppState: ObservableObject {
         return result
     }
 
-    /// 启动时刷新已启用的远程配置一次。界面先使用本地缓存立即启动；远程失败时保留缓存。
-    private func refreshEnabledRemoteConfigsOnStartup() async {
+    /// 刷新已启用的远程配置：启动时全部刷新一次，之后只刷新刚启用的（ids）。
+    /// 界面先使用本地缓存；远程失败时保留缓存。
+    private func refreshEnabledRemoteConfigs(ids: Set<String>? = nil) async {
+        let label = ids == nil ? "配置启动刷新" : "配置启用刷新"
         let storedEntries = await configStore.load()
-        let entries = storedEntries.filter { $0.loaded.enabled }
+        let entries = storedEntries.filter { $0.loaded.enabled && ids?.contains($0.id) ?? true }
         let remoteEntries = entries.filter { entry in
             guard let url = URL(string: entry.loaded.url),
                   let scheme = url.scheme?.lowercased() else { return false }
@@ -188,30 +191,24 @@ final class AppState: ObservableObject {
         }
         guard !remoteEntries.isEmpty else { return }
 
-        PlayerLog.append("配置启动刷新: 开始检查已启用远程配置 \(remoteEntries.count) 份（先使用本地缓存）")
+        PlayerLog.append("\(label): 开始检查已启用远程配置 \(remoteEntries.count) 份（先使用本地缓存）")
         var refreshedCount = 0
         for entry in remoteEntries {
             guard let url = URL(string: entry.loaded.url) else { continue }
             do {
                 let config = try await ConfigLoader.load(single: url)
-                let refreshed = LoadedConfig(
-                    name: entry.loaded.name,
-                    url: entry.loaded.url,
-                    config: config,
-                    enabled: entry.loaded.enabled
-                )
-                _ = try await configStore.add(refreshed)
+                guard try await configStore.updateContent(of: entry.loaded, to: config) else { continue }
                 refreshedCount += 1
-                PlayerLog.append("配置启动刷新: \(entry.loaded.name) 已更新")
+                PlayerLog.append("\(label): \(entry.loaded.name) 已更新")
             } catch {
                 // 保留上一份有效配置；配置服务器可能离线、返回反爬 HTML 或有临时故障。
-                PlayerLog.append("配置启动刷新: \(entry.loaded.name) 失败，保留本地缓存（\(error.localizedDescription.prefix(120))）")
+                PlayerLog.append("\(label): \(entry.loaded.name) 失败，保留本地缓存（\(error.localizedDescription.prefix(120))）")
             }
         }
         if refreshedCount > 0 {
             await bootstrap(resetNavigation: false)
         } else {
-            PlayerLog.append("配置启动刷新: 没有远程配置更新成功，继续使用本地缓存")
+            PlayerLog.append("\(label): 没有远程配置更新成功，继续使用本地缓存")
         }
     }
 
@@ -312,13 +309,17 @@ final class AppState: ObservableObject {
     func setConfigEnabled(id: String, enabled: Bool) async {
         _ = try? await configStore.setEnabled(id: id, enabled: enabled)
         await bootstrap()
+        // 停用期间不刷新，保存的版本可能很旧
+        if enabled { await refreshEnabledRemoteConfigs(ids: [id]) }
     }
 
     /// 全部启用/禁用
     func setAllConfigsEnabled(_ enabled: Bool) async {
+        let turnedOn = Set(configs.filter { enabled && !$0.loaded.enabled }.map(\.id))
         for entry in configs {
             _ = try? await configStore.setEnabled(id: entry.id, enabled: enabled)
         }
         await bootstrap()
+        if !turnedOn.isEmpty { await refreshEnabledRemoteConfigs(ids: turnedOn) }
     }
 }

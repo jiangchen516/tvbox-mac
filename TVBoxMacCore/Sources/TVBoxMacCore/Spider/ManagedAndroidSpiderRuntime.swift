@@ -7,6 +7,7 @@ public actor ManagedAndroidSpiderRuntime: AndroidDexBridgeTransport {
     private let controller: ManagedAndroidRuntimeController
     private let transport: AndroidDexBridgeHTTPTransport
     private let bridgeAPK: URL
+    private let networkCheck: EmulatorNetworkCheck
     private var started = false
     private var preparationTask: Task<Void, Error>?
 
@@ -15,7 +16,18 @@ public actor ManagedAndroidSpiderRuntime: AndroidDexBridgeTransport {
         bridgeAPK: URL,
         transport: AndroidDexBridgeHTTPTransport? = nil
     ) {
+        self.init(controller: controller, bridgeAPK: bridgeAPK, transport: transport,
+                  networkCheck: EmulatorNetworkCheck(bridgePort: controller.hostBridgePort))
+    }
+
+    init(
+        controller: ManagedAndroidRuntimeController,
+        bridgeAPK: URL,
+        transport: AndroidDexBridgeHTTPTransport? = nil,
+        networkCheck: EmulatorNetworkCheck
+    ) {
         self.controller = controller
+        self.networkCheck = networkCheck
         self.bridgeAPK = bridgeAPK
         self.transport = transport ?? AndroidDexBridgeHTTPTransport(
             hostPort: controller.hostBridgePort
@@ -34,7 +46,16 @@ public actor ManagedAndroidSpiderRuntime: AndroidDexBridgeTransport {
 
         let controller = self.controller
         let bridgeAPK = self.bridgeAPK
-        let task = Task { try await controller.start(bridgeAPK: bridgeAPK) }
+        let networkCheck = self.networkCheck
+        let task = Task {
+            try await controller.start(bridgeAPK: bridgeAPK)
+            // 上不了网的模拟器用下去，源会集体「失效」；只重启一次，仍不行就照常使用
+            guard await networkCheck.emulatorIsCutOff() else { return }
+            PlayerLog.append("♻️ 模拟器启动后上不了网，重启一次")
+            await controller.stop()
+            try await controller.start(bridgeAPK: bridgeAPK)
+            _ = await networkCheck.emulatorIsCutOff()   // 只为在日志里留下重启是否有效
+        }
         preparationTask = task
         do {
             try await task.value
@@ -48,7 +69,13 @@ public actor ManagedAndroidSpiderRuntime: AndroidDexBridgeTransport {
 
     public func send(_ request: AndroidDexBridgeRequest) async throws -> AndroidDexBridgeResponse {
         try await prepare()
-        return try await transport.send(request)
+        do {
+            return try await transport.send(request)
+        } catch let error as URLError where error.code == .networkConnectionLost || error.code == .cannotConnectToHost {
+            // 某个源的 jar 崩溃会带走整个 Bridge，Android 只拉起进程、不恢复服务，其他源会一直断着
+            try await controller.reviveBridge()
+            return try await transport.send(request)
+        }
     }
 
     /// 重启模拟器与 Bridge（Android 内部 DNS 失效时唯一可靠的恢复方式）。
