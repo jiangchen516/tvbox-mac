@@ -172,14 +172,16 @@ public actor TVBoxClient {
     }
 }
 
-/// 播放解析结果：地址 + 可选的字幕地址（源内置）
+/// 播放解析结果：地址 + 可选的字幕地址（源内置）+ 源要求播放器带上的请求头
 public struct PlayResolution: Sendable, Equatable {
     public let url: String
     public let subtitle: String?
+    public let headers: [String: String]
 
-    public init(url: String, subtitle: String? = nil) {
+    public init(url: String, subtitle: String? = nil, headers: [String: String] = [:]) {
         self.url = url
         self.subtitle = subtitle
+        self.headers = headers
     }
 }
 

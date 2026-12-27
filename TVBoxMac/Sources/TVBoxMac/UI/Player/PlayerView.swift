@@ -707,6 +707,7 @@ struct PlayerView: View {
                 var headers = HeaderParser.parse(site.header)
                 let resolution = try await appState.client.resolvePlay(site: site, vod: vod, episode: episode)
                 let resolved = resolution.url
+                headers.merge(resolution.headers) { _, required in required }   // 源对这一集的要求优先于站点级
                 PlayerLog.append("✔ 解析完成 → \(resolved.prefix(150))")
                 // B 站 CDN 要求浏览器 UA + Referer，否则 403
                 if let host = URL(string: resolved)?.host?.lowercased(),

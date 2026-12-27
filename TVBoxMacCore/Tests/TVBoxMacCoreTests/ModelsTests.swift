@@ -68,6 +68,16 @@ final class ModelsTests: XCTestCase {
         XCTAssertEqual(eps[0].url, "https://cdn/a2.mp4")
     }
 
+    /// "标题$id" 里 $ 之后整段都是集 id，可能带 |（实测有 jar 源如此）；截断后 play 拿不到地址
+    func testEpisodeIDMayContainBars() {
+        let vod = Vod(vod_id: 1, vod_name: "t",
+                      vod_play_from: "官方",
+                      vod_play_url: "第1集$https://v.example/a.html|name|official#第2集$abc|2")
+        let eps = vod.episodes(group: "官方")
+        XCTAssertEqual(eps.map(\.title), ["第1集", "第2集"])
+        XCTAssertEqual(eps.map(\.url), ["https://v.example/a.html|name|official", "abc|2"])
+    }
+
     func testEpisodesEmptyPlayUrl() {
         let vod = Vod(vod_id: 1, vod_name: "t")
         XCTAssertTrue(vod.episodes(group: "x").isEmpty)

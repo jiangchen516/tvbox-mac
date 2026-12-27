@@ -62,7 +62,7 @@ final class SpiderBridge: NSObject, SpiderBridgeExports {
     }
 
     @objc func log(_ msg: Any?) {
-        NSLog("[Spider] \(String(describing: msg))")
+        NSLog("%@", "[Spider] \(String(describing: msg))")
     }
 
     @objc func md5(_ s: String) -> String { Self.hex(Insecure.MD5.hash(data: Data(s.utf8))) }

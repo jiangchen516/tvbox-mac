@@ -270,7 +270,7 @@ public actor ManagedAndroidSpiderClient: VodFetching {
                 with: "127.0.0.1:\(hostProxyPort)")
             PlayerLog.append("📝 源内置字幕: \(subtitleURL?.prefix(90) ?? "-")")
         }
-        return PlayResolution(url: hostPlayURL, subtitle: subtitleURL)
+        return PlayResolution(url: hostPlayURL, subtitle: subtitleURL, headers: response.requestHeaders)
     }
 
     /// B 站剧集 url 形如 "avid+cid+…"；非 B 站 DASH 没有 mp4 回退可试。
@@ -533,7 +533,7 @@ public actor ManagedAndroidSpiderClient: VodFetching {
             let object = try JSONSerialization.jsonObject(with: data)
             if let root = object as? [String: Any],
                let categories = root["categories"] as? [String] {
-                return CategoryResponse(names: categories, ids: Dictionary(uniqueKeysWithValues: categories.map { ($0, $0) }))
+                return CategoryResponse(categories.map { ($0, $0) })
             }
             let root = object as? [String: Any] ?? [:]
             let rawClasses = (root["class"] as? [[String: Any]])
@@ -555,16 +555,21 @@ public actor ManagedAndroidSpiderClient: VodFetching {
                 }
                 throw ManagedAndroidSpiderError.invalidResponse("分类响应缺少 class/type_id/type_name")
             }
-        return CategoryResponse(
-            names: pairs.map(\.0),
-            ids: Dictionary(uniqueKeysWithValues: pairs)
-        )
+        return CategoryResponse(pairs)
     }
 }
 
 private struct CategoryResponse {
-    let names: [String]
-    let ids: [String: String]
+    private(set) var names: [String] = []
+    private(set) var ids: [String: String] = [:]
+
+    /// (分类名, type_id)。界面按名字区分分类，源返回重名时只保留第一个
+    init(_ pairs: [(String, String)]) {
+        for (name, id) in pairs where ids[name] == nil {
+            names.append(name)
+            ids[name] = id
+        }
+    }
 }
 
 private struct BridgePlayResponse: Decodable {
@@ -576,6 +581,14 @@ private struct BridgePlayResponse: Decodable {
     let parse: JSONValue?
     // 源内置字幕（CatVod/FongMi playerContent 的 subtitle 字段），常见 srt/vtt
     let subtitle: JSONValue?
+    // 播放公网直链必须带的请求头（经 Bridge 代理的地址没有这个字段，头由会话保管）
+    let header: JSONValue?
+
+    /// header 实测是 JSON 字符串，TVBox 约定里也可以直接是对象
+    var requestHeaders: [String: String] {
+        if case .object(let fields)? = header { return fields.compactMapValues(\.stringValue) }
+        return HeaderParser.parse(header?.stringValue)
+    }
 
     /// 兼容两种形态：普通字符串 url，或 [画质名, 地址, 画质名, 地址...] 数组
     var bestURL: String? {

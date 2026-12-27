@@ -31,7 +31,7 @@ public enum PlayerLog {
 
     public static func append(_ line: String) {
         let entry = "[\(isoFormatter.string(from: Date()))] \(line)\n"
-        NSLog("[PlayerLog] \(line)")
+        NSLog("%@", "[PlayerLog] \(line)")   // 内容不能直接当格式串：URL 里的 %2520s 之类会读野指针闪退
         if let fh = FileHandle(forWritingAtPath: fileURL.path) {
             defer { try? fh.close() }
             fh.seekToEndOfFile()

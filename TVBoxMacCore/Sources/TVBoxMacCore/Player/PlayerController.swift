@@ -41,6 +41,7 @@ public final class PlayerController: ObservableObject {
     private var logObservers: [NSObjectProtocol] = []
     private var statusObservation: NSKeyValueObservation?
     private var tcObservation: NSKeyValueObservation?
+    private var bridgeLoader: BridgePlaylistLoader?   // AVURLAsset 只弱引用它，这里负责持有
 
     public init() {
         self.player = AVPlayer()
@@ -248,7 +249,8 @@ public final class PlayerController: ObservableObject {
         PlayerLog.append("▶ play \(url.absoluteString) headers=\(headers.isEmpty ? "无" : "\(headers.count) 项")")
         var opts: [String: Any] = [:]
         if !headers.isEmpty {
-            opts["AVURLAssetHTTPHeaderFieldKey"] = headers
+            // 未公开的选项键，写错会被 AVFoundation 静默忽略（请求头根本发不出去）
+            opts["AVURLAssetHTTPHeaderFieldsKey"] = headers
         }
         // 新 item 的派生状态清零：否则 12s 初始超时守卫会读到上一个频道的
         // bufferedTime（从第二个频道起兜底永久失效），时长/网速也会残留。
@@ -258,7 +260,14 @@ public final class PlayerController: ObservableObject {
         isBuffering = true
         lastBufferingState = nil
         lastTimeControlStatus = .paused
-        let asset = AVURLAsset(url: url, options: opts)
+        let asset: AVURLAsset
+        if BridgePlaylist.isMediaSession(url) {
+            let loader = BridgePlaylistLoader()
+            asset = loader.asset(for: url, options: opts)
+            bridgeLoader = loader
+        } else {
+            asset = AVURLAsset(url: url, options: opts)
+        }
         let item = AVPlayerItem(asset: asset)
         player.replaceCurrentItem(with: item)
         playStartCAC = CACurrentMediaTime()

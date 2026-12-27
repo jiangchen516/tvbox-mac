@@ -69,6 +69,30 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
         XCTAssertEqual(categories, ["电影", "电视剧"])
     }
 
+    /// 实测有源返回重名分类，曾让整个 App 闪退。界面按名字区分分类，重名只保留第一个
+    func testDuplicateCategoryNamesKeepTheFirst() async throws {
+        func category(_ name: String, _ id: String) -> JSONValue {
+            .object(["type_name": .string(name), "type_id": .string(id)])
+        }
+        let transport = FakeDexTransport(responses: [
+            AndroidDexBridgeResponse(id: "1", ok: true, data: .object(["class": .array([
+                category("电影", "1"), category("剧集", "2"), category("电影", "3")
+            ])])),
+            AndroidDexBridgeResponse(id: "2", ok: true, data: .object(["list": .array([
+                .object(["vod_id": .string("a"), "vod_name": .string("片")])
+            ])]))
+        ])
+        let client = ManagedAndroidSpiderClient(transport: transport)
+        let site = Site(name: "测试", api: "csp_Test", type: 3)
+
+        let names = try await client.categories(site: site)
+        XCTAssertEqual(names, ["电影", "剧集"])
+
+        _ = try await client.browse(site: site, category: "电影", page: 1)
+        let request = await transport.lastRequest()
+        XCTAssertEqual(request?.arguments["category"], .string("1"))
+    }
+
     func testSpiderPageDecodesStringPageNumberAndVodStringID() async throws {
         let transport = FakeDexTransport(response: AndroidDexBridgeResponse(
             id: "1", ok: true,
@@ -198,6 +222,25 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
         let resolved = try await client.resolvePlayUrl(site: site, vod: vod, episode: episode)
 
         XCTAssertEqual(resolved, "https://upos.example/1080050195-1-16.mp4")
+    }
+
+    /// 公网直链由播放器自己请求：源在 header 里要求的头必须交出去，否则 CDN 回 403/404。
+    /// 实测源返回的是 JSON 字符串；TVBox 约定里也可以直接是对象。
+    func testPlayPassesOnTheHeadersTheSourceRequires() async throws {
+        let shapes: [JSONValue] = [
+            .string(#"{"User-Agent":"UA/1 (a; b)","Referer":"https://r.example/"}"#),
+            .object(["User-Agent": .string("UA/1 (a; b)"), "Referer": .string("https://r.example/")])
+        ]
+        for header in shapes {
+            let transport = FakeDexTransport(response: AndroidDexBridgeResponse(
+                id: "1", ok: true,
+                data: .object(["url": .string("https://cdn.example/a.m3u8"), "header": header])
+            ))
+            let result = try await ManagedAndroidSpiderClient(transport: transport).resolvePlay(
+                site: Site(name: "测试", api: "csp_Test", type: 3), vod: Vod(vod_id: 1, vod_name: "v"),
+                episode: Episode(title: "1", url: "id", group: "g", index: 0))
+            XCTAssertEqual(result.headers, ["User-Agent": "UA/1 (a; b)", "Referer": "https://r.example/"])
+        }
     }
 
     func testPlayResponseRequiresUrl() async throws {

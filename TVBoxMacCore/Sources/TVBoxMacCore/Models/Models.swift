@@ -506,21 +506,21 @@ public extension Vod {
         for item in items {
             var rawTitle = ""
             var url = item
-            if item.contains("|") {
-                // "title|url"：url 取最后一段（兼容畸形多段数据）
-                let parts = item.components(separatedBy: "|")
-                url = parts.last ?? item
-                rawTitle = parts.first ?? ""
-            } else if let dollarIdx = item.firstIndex(of: "$") {
+            if let dollarIdx = item.firstIndex(of: "$") {
                 // 组内 $$$ 已拆掉，单个 $ 是 title-url 分隔符（"title$url"）。
                 // url 部分接受任意非空内容——TVBox 约定由 spider 的 play 解释：
                 // http 直连、"/" 相对路径、TOS 对象 key（AppSxGuard 的
-                // "tos-cn-i-...@...@1@@@@1"）等都可能，过滤会让集数全丢
+                // "tos-cn-i-...@...@1@@@@1"）、带 | 的复合 id 等都可能，过滤会让集数全丢
                 let after = String(item[item.index(after: dollarIdx)...])
                 if !after.trimmingCharacters(in: .whitespaces).isEmpty {
                     rawTitle = String(item[..<dollarIdx])
                     url = after
                 }
+            } else if item.contains("|") {
+                // 没有 $ 的旧格式 "title|url"：url 取最后一段（兼容畸形多段数据）
+                let parts = item.components(separatedBy: "|")
+                url = parts.last ?? item
+                rawTitle = parts.first ?? ""
             }
             let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }

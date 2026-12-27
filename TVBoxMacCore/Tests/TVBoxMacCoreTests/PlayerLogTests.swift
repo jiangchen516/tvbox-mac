@@ -54,6 +54,22 @@ final class PlayerLogTests: XCTestCase {
                       "测试期间日志应写到临时目录：\(PlayerLog.fileURL.path)")
         #endif
     }
+
+    /// 日志里常有 URL 编码（%2F、%2520s…）：必须原样输出。被 NSLog 当成格式串时会读到野指针，
+    /// 随机崩溃（实测：播放 jar 源时闪退）
+    func testPercentSignsAreLoggedVerbatim() {
+        let line = "url=a%2520d%2Fb%d"
+        let pipe = Pipe()
+        let original = dup(STDERR_FILENO)
+        dup2(pipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
+        PlayerLog.append(line)
+        dup2(original, STDERR_FILENO)
+        close(original)
+        pipe.fileHandleForWriting.closeFile()
+
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        XCTAssertTrue(output.contains(line), String(output.prefix(200)))
+    }
 }
 
 /// 测试用 KVC 兼容对象

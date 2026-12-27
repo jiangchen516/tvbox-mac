@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-12-27 ｜ 分支：`main` ｜ 版本：0.4.0 ｜ 测试：164/164
+> 更新时间：2026-12-27 ｜ 分支：`main` ｜ 版本：0.4.0 ｜ 测试：174/174
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -34,7 +34,7 @@ e4dda5d feat(release): v0.3.0 with changelog and tag-driven release workflow
 
 ```bash
 bash scripts/setup.sh            # 默认：装齐 SDK/AVD/Bridge + 构建 + 打包
-bash scripts/setup.sh --test     # 额外跑 164 个单测
+bash scripts/setup.sh --test     # 额外跑 174 个单测
 bash scripts/setup.sh --run      # 构建后直接运行
 bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 ```
@@ -52,7 +52,7 @@ bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 
 ```bash
 swift build -c release
-swift test                                   # 164 tests
+swift test                                   # 174 tests
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 ```
 
@@ -81,6 +81,7 @@ TVBoxMacCore/
   Live/LiveParser           txt/m3u 直播频道解析（分组/多线路/GB18030/base64）
   Live/LiveClient           直播列表抓取 + TTL 缓存
   Player/PlayerController    AVPlayer、断点、停滞重连、睡眠恢复
+  Player/BridgePlaylist      Bridge 代理 HLS：改写模拟器内部地址 + 代 AVPlayer 加载播放列表
   Config / CatVod / Parser / AdFilter / History  协议层
 scripts/
   setup.sh                   一键安装+构建（默认含 Android 运行时）
@@ -115,6 +116,17 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   - 暂停时显示 ⏸ 已暂停（仅用户暂停后）；
   - ←/→ 快退/快进 10 秒（Shift 30 秒），↑/↓ 不再误触发暂停；
   - Bridge 代理播放地址先预检（HLS 播放列表/上游直链），死链 1–3 秒内判定并换线，失败线路常驻提示、详情页置灰；
+  - Bridge 代理的 HLS（2026-12-27 修复，此前 -1004 播不了）：spider 生成的列表把分片写成模拟器内部的
+    `127.0.0.1:9979/proxy?…`，宿主机连不上，且 play 返回后该端口一律 410。`BridgePlaylistLoader` 用自定义 scheme
+    代取列表，改写成 `19978/proxy?mediaSessionID=<会话 id>&…`；分片仍由 AVPlayer 直接请求。点播列表只取一次
+    （AVPlayer 起播要三次，spider 每次生成要几秒，重复取会逼近 12s 超时）；
+  - 集 id 要原样交给 spider：`标题$id` 里 `$` 之后整段都是 id，可能带 `|`；只有没有 `$` 的旧格式才按 `|` 拆；
+  - 公网直链由播放器自己请求：play 响应的 `header`（JSON 字符串或对象）经 `PlayResolution.headers` 交给播放器，
+    不带会被 CDN 回 403/404（实测有源如此）；经 Bridge 代理的地址没有这个字段，头由会话保管；
+  - 自定义请求头的选项键是 `AVURLAssetHTTPHeaderFieldsKey`（Fields 有 s）。少了 s 会被静默忽略：
+    2026-12-27 之前直播 UA、B 站 Referer 等从未真正发出；
+  - jar 源可能返回重名分类：只保留第一个（`Dictionary(uniqueKeysWithValues:)` 遇到重名会直接闪退）；
+  - `NSLog` 必须写成 `NSLog("%@", 内容)`：内容直接当格式串时，URL 里的 `%2520s` 会读野指针，播放中随机闪退；
   - 观看历史只在真正起播（>1 秒）后记录；行内显示「线路 X · 集名」，不显示相对时间；详情页线路胶囊可横向滚动并用「‹ ›」逐条切换。
   - 播放器控制条内有「‹ 线路 n/m ›」手动换线（失败线路标「已失败」，手动选择即重试）；单集影片隐藏上一集/下一集；
   - 直播失败原因常驻到真正出画；`swift test` 的日志重定向到临时目录，不再污染真实 player.log。
@@ -193,6 +205,7 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 | 某个源空数据/详情空 | UI 会提示「源不可用」；该源失效或接口与配置不匹配，换源；看日志 `Bridge←` 行 |
 | 搜索结果少 | 该源搜索重载/超时；看 `🔎 …失败` 与 `⚠️ 海报搜索 …不可用/超时` 日志；UI 结果区有不可用源汇总 |
 | 播放黑屏 | 换线路；看 `▶ play`、`item.status`、`accessLog` |
+| jar 源播放报 -1004 | 播放列表里还有模拟器内部地址没被改写：抓一份列表，看 `BridgePlaylist.rewrite` 是否认得那种写法 |
 | 直播没有频道/加载失败 | 确认配置 `lives` 的 url 是 http(s) 在线 txt/m3u；看日志 `📺 直播源`、`❌ 直播源加载失败` |
 | 某个直播频道播不了 | 该频道多条线路会自动回退；全失败→换台或刷新列表（源自身失效常见） |
 | 广告/失效配置 | 重新导入配置；启动刷新失败会保留旧缓存 |
