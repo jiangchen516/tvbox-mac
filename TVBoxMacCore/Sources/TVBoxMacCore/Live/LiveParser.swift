@@ -31,7 +31,8 @@ public enum LiveParser {
         let trimmed = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         let upper = trimmed.uppercased()
-        if upper.hasPrefix("#EXTM3U") || upper.contains("#EXTINF") {
+        // 只看行首：txt 列表的网址里偶尔混进 "#EXTINF"，不能因此把整份当成 m3u
+        if upper.hasPrefix("#EXTM3U") || upper.hasPrefix("#EXTINF") || upper.contains("\n#EXTINF") {
             return parseM3U(normalized)
         }
         return parseTXT(normalized)

@@ -33,6 +33,11 @@ private actor CountingLiveHTTP: HTTPFetching {
 }
 
 final class LiveTests: XCTestCase {
+    // 每个用例一个临时目录：默认目录是用户真实的 LiveCache，测试数据不能写进去，也不能从里面读
+    private let cacheDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("LiveTests-\(UUID().uuidString)")
+
+    override func tearDown() { try? FileManager.default.removeItem(at: cacheDirectory) }
+
 
     // MARK: - txt
 
@@ -446,7 +451,7 @@ final class LiveTests: XCTestCase {
 
     func testClientLoadsAndCaches() async throws {
         let http = CountingLiveHTTP(data: Data("央视,#genre#\nCCTV-1,http://example.com/a.m3u8".utf8))
-        let client = LiveClient(http: http)
+        let client = LiveClient(http: http, diskCacheDirectory: cacheDirectory)
         let first = try await client.load(makeSource())
         XCTAssertEqual(first.first?.channels.count, 1)
         let second = try await client.load(makeSource())
@@ -459,7 +464,7 @@ final class LiveTests: XCTestCase {
 
     func testClientForceReloadBypassesCache() async throws {
         let http = CountingLiveHTTP(data: Data("A,http://example.com/a.m3u8".utf8))
-        let client = LiveClient(http: http)
+        let client = LiveClient(http: http, diskCacheDirectory: cacheDirectory)
         _ = try await client.load(makeSource())
         _ = try await client.load(makeSource(), forceReload: true)
         let calls = await http.callCount()
@@ -467,7 +472,7 @@ final class LiveTests: XCTestCase {
     }
 
     func testClientReturnsInlineChannelsWithoutNetwork() async throws {
-        let client = LiveClient(http: FailingLiveHTTP())
+        let client = LiveClient(http: FailingLiveHTTP(), diskCacheDirectory: cacheDirectory)
         let source = LiveSource(name: "内联", url: "", inlineChannels: [
             LiveChannel(name: "A", group: "组1", urls: ["http://example.com/a.m3u8"]),
             LiveChannel(name: "B", group: "组1", urls: ["http://example.com/b.m3u8"]),
@@ -481,7 +486,7 @@ final class LiveTests: XCTestCase {
 
     func testClientThrowsNoChannelsForNonPlaylist() async {
         let http = MockLiveHTTP(data: Data("not a playlist".utf8), status: 200)
-        let client = LiveClient(http: http)
+        let client = LiveClient(http: http, diskCacheDirectory: cacheDirectory)
         do {
             _ = try await client.load(makeSource())
             XCTFail("应报没有频道")
@@ -493,7 +498,7 @@ final class LiveTests: XCTestCase {
     }
 
     func testClientThrowsUnsupportedForNonHTTP() async {
-        let client = LiveClient(http: MockLiveHTTP(data: Data(), status: 200))
+        let client = LiveClient(http: MockLiveHTTP(data: Data(), status: 200), diskCacheDirectory: cacheDirectory)
         do {
             _ = try await client.load(makeSource("proxy://live/channels"))
             XCTFail("应报不支持")

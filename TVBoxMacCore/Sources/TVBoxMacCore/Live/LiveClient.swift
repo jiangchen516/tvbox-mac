@@ -55,6 +55,13 @@ public actor LiveClient {
                 PlayerLog.append("📺 直播源「\(source.name)」网络失败，使用磁盘缓存（\(cached.count) 个分组）")
                 return cached
             }
+            // 用户自己在本机开的直播服务也是这个地址，所以连不上时才下结论
+            if url.host == "127.0.0.1" || url.host == "localhost" {
+                throw LiveError.requestFailed(source.name, "它由安卓里的源程序提供，当前版本还不支持")
+            }
+            if case HTTPClientError.httpStatus(403, _) = error {
+                throw LiveError.requestFailed(source.name, "服务器拒绝访问（HTTP 403），可能限制了你所在的地区或网络")
+            }
             throw LiveError.requestFailed(source.name, error.localizedDescription)
         }
 
@@ -63,6 +70,12 @@ public actor LiveClient {
         }
         let genres = LiveParser.parse(text)
         guard !genres.isEmpty else {
+            if let cached = Self.readDiskCache(url: source.url,
+                                               directory: diskCacheDirectory,
+                                               maxAge: diskMaxAge) {
+                PlayerLog.append("📺 直播源「\(source.name)」内容为空，使用磁盘缓存（\(cached.count) 个分组）")
+                return cached
+            }
             throw LiveError.noChannels(source.name)
         }
         cache[source.url] = CacheEntry(genres: genres, storedAt: .now)

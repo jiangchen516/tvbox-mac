@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-12-27 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：205/205
+> 更新时间：2026-12-27 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：209/209
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -34,7 +34,7 @@ e4dda5d feat(release): v0.3.0 with changelog and tag-driven release workflow
 
 ```bash
 bash scripts/setup.sh            # 默认：装齐 SDK/AVD/Bridge + 构建 + 打包
-bash scripts/setup.sh --test     # 额外跑 205 个单测
+bash scripts/setup.sh --test     # 额外跑 209 个单测
 bash scripts/setup.sh --run      # 构建后直接运行
 bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 ```
@@ -52,7 +52,7 @@ bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 
 ```bash
 swift build -c release
-swift test                                   # 205 tests
+swift test                                   # 209 tests
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 ```
 
@@ -156,7 +156,7 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   - 播放器「字幕」菜单加载外挂 SRT（解析 cue 后按时间叠加；AVPlayer 不原生支持外挂字幕）；直播列表/顶栏显示 tvg-logo 台标；
   - 源内置字幕（spider 的 `subtitle` 字段）自动下载并加载，支持 SRT/VTT；guest 端口自动改写为宿主机端口；
   - 支持 ASS/SSA 字幕（只取 [Events] 的 Dialogue，剥 `{…}` 样式与 `\N` 换行）；
-  - 直播列表落盘缓存（`Application Support/TVBoxMac/LiveCache`，网络失败时兜底 7 天）；
+  - 直播列表落盘缓存（`Application Support/TVBoxMac/LiveCache`，网络失败、或服务器有应答但列表是空的时，兜底 7 天）；
   - B 站：设置里填 SESSDATA 后 playurl 先试 qn=80（1080P），失败回退 360P；播放时带 Cookie/Referer/UA；
   - 点播下载：播放器控制条「下载」→ `~/Downloads/TVBoxMac`；mp4 直下，未加密 HLS 存为本地播放列表（加密/fMP4 明确拒绝）；
   - EPG 频道名兜底：原名单查不到有效节目时，自动尝试去空格/去 HD 后缀/CCTV 连字符等别名；占位节目过滤；
@@ -199,6 +199,7 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 - 观看历史：点击记录打开信息页，播放按钮直接续播；支持单条删除/清空；旧记录可补图。
 - 电视直播：配置 `lives` → 在线 m3u/txt 频道列表或内联 `channels` 数组；支持 `,#genre#` 分组、`#` 多线路合并、
   UTF-8/GB18030/base64 容错、频道搜索、播放器内线路切换、线路失败自动回退、全屏时频道栏隐藏（左边缘滑出）/置顶；
+  判断 m3u 只看行首的 `#EXTINF`：txt 列表的网址里会混进这个词，曾让一份 6642 个频道的列表全部丢失；
   `LiveClient` 5 分钟缓存 + 手动刷新；无 URL / 非 http(s) 的条目会提示不支持；
   m3u 的逐频道 `#EXTVLCOPT` UA/Referer 会被继承；m3u 的 `#EXTGRP` 分组会被识别。
 - 文档已删除所有具体第三方源地址。
@@ -216,7 +217,7 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
    未处理的播放列表，重启运行时后全部恢复。在副本里拦掉模拟器的 IPv4 能重现前两个症状，但没抓到原始现场。
    再出现时先看日志里那次启动的 `🌐 模拟器联网自检`：多数打不开就是断网，否则要另找原因。
 5. **直播限制**：只支持 `lives` 的在线 m3u/txt 列表或内联 `channels`；spider 动态直播、EPG 回看未做
-   （EPG 当前节目/节目单与频道台标已实现）；非 http(s) 地址（如 `proxy://`）只提示不支持。
+   （EPG 当前节目/节目单与频道台标已实现）；指向 `127.0.0.1` 的直播源由安卓里的源程序提供，连不上时说明不支持；非 http(s) 地址（如 `proxy://`）只提示不支持。
 6. **未做**：小程序框架、网盘/登录类源、正式签名与 Release 分发。
 7. **JS Spider 范围**：只认全局的 `search_video` / `home_video` / `detail_video` / `play_video`；
    ES module 脚本（`export default`，如 drpy 类）未实现。
