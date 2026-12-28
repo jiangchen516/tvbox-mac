@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-12-27 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：209/209
+> 更新时间：2026-12-28 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：218/218
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -10,7 +10,7 @@
 
 macOS 原生 TVBox 已可用：豆瓣推荐首页、配置导入、CatVod/JS/托管 Android Dex（jar）源、
 浏览/搜索/详情/选集、AVPlayer 播放（断点续播、全屏 Space、置顶、暂停提示、断流重连）、
-观看历史、电视直播（配置 `lives` 的在线 m3u/txt 频道列表）。`feature/managed-android-runtime`
+观看历史、我的收藏、电视直播（配置 `lives` 的在线 m3u/txt 频道列表）。`feature/managed-android-runtime`
 与 `feature/live-tv` 均已合并进 `main`。
 
 最近提交（新→旧）：
@@ -34,7 +34,7 @@ e4dda5d feat(release): v0.3.0 with changelog and tag-driven release workflow
 
 ```bash
 bash scripts/setup.sh            # 默认：装齐 SDK/AVD/Bridge + 构建 + 打包
-bash scripts/setup.sh --test     # 额外跑 209 个单测
+bash scripts/setup.sh --test     # 额外跑 218 个单测
 bash scripts/setup.sh --run      # 构建后直接运行
 bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 ```
@@ -52,7 +52,7 @@ bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 
 ```bash
 swift build -c release
-swift test                                   # 209 tests
+swift test                                   # 218 tests
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 ```
 
@@ -77,13 +77,14 @@ bash scripts/replay-check.sh [片名]          # 返回 0 通过，1 有问题�
 TVBoxMac/App/                 AppState（导航/配置/运行时）、TVBoxMacApp（窗口/播放窗口）
 TVBoxMac/UI/
   Discover/DiscoverView      豆瓣首页
-  Home/HomeView              侧栏：搜索、推荐首页、观看历史、站点列表
+  Home/HomeView              侧栏：搜索、推荐首页、观看历史、我的收藏、站点列表
   Browse/BrowseView          分类/搜索/分页/海报
   Detail/DetailView          详情 + 线路/选集
   Player/PlayerView          AVPlayer + 自定义控制条/全屏/置顶/暂停提示
   Live/LiveView              电视直播：频道列表/搜索/换台/全屏/置顶
   Common/VideoSurface        共享 AVPlayerView 封装（点播/直播共用）
   History/HistoryView        历史列表 + 单条删除 + 信息页
+  Favorites/FavoritesView    我的收藏：海报列表，点开看详情；源已停用时用片名全站搜索
   Search/SearchAllView       全站搜索页
   Search/AllSitesSearchSheet 首页海报点开后的全站搜索弹层
   Common/RemoteImage         海报（@Referer/@User-Agent、dnsPic 代理解包、NSCache）
@@ -95,6 +96,7 @@ TVBoxMacCore/
   Live/LiveClient           直播列表抓取 + TTL 缓存
   Player/PlayerController    AVPlayer、断点、停滞重连、睡眠恢复
   Player/BridgePlaylist      Bridge 代理 HLS：改写模拟器内部地址 + 代 AVPlayer 加载播放列表
+  Player/TransportStream     整个 TS 文件的直链：在本机切成 HLS 给 AVPlayer，链接过期自动换新
   Config / CatVod / Parser / AdFilter / History  协议层
 scripts/
   setup.sh                   一键安装+构建（默认含 Android 运行时）
@@ -109,8 +111,10 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 
 ## 4. 已实现，不要重复做
 
-- 启动默认进「推荐首页」，不再恢复上次站点；侧栏有「推荐首页/观看历史」入口与高亮。
+- 启动默认进「推荐首页」，不再恢复上次站点；侧栏有「推荐首页/观看历史/我的收藏」入口与高亮。
 - 首页豆瓣五排：正在热映（`cover.url`）、热门剧集、综艺、动漫、Top250；点海报全站搜索。
+- 详情页「收藏」旁的「全站搜索」用影片原名打开同一个弹层（`AllSitesSearchSheet`）；弹层顶部的搜索框可以改词、回车重搜。
+  片名不做清洗，由用户自己改。换词时旧任务被取消，之后不能再写界面状态，否则旧结果会混进来。
 - 全站搜索：只搜 `searchable=1`、并发 6、单站 12s、流式追加、按标题相关性过滤（过滤荐影等无关源）。
   计时前先 `TVBoxClient.prepare(for:)` 等安卓运行时就绪，否则刚启动时前几个 jar 源必然被误报超时。
 - 发给 Bridge 的 `configurationID` 必须所有源共用一个（2026-12-27 修复）：Bridge 把它的变化当作「切换配置」，
@@ -141,6 +145,11 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
     （AVPlayer 起播要三次，spider 每次生成要几秒，重复取会逼近 12s 超时）；
   - 源有时把原站播放列表原样交出来，分片只是相对文件名，Bridge 上没有这些文件（HTTP 410）。预检发现第一个条目是
     相对地址时改播原站列表：地址取自 play 响应的 `danmaku`（`PlayResolution.original`），这样播的列表没有去广告；
+  - 有的线路直接给整个 TS 文件（没有扩展名，`Content-Type` 还写成 video/mp4），AVPlayer 报 Cannot Open（-11828/-11829）。
+    这时 `PlayerController` 改用 `TransportStreamServer`：在 127.0.0.1 上按文件自带的时钟（PCR）切成每段 8 秒的 HLS。
+    直链会过期（实测 15 分钟），取不到就用 `play(renew:)` 重新解析，播放不中断。只接 H.264：TS 里的 HEVC AVPlayer 播不了。
+    试过更简单的办法，都不行：`AVURLAssetOverrideMIMETypeKey` 能播，但起播和拖动要等 10–19 秒；自定义 scheme 再 302 到
+    原地址时，AVPlayer 不理会 loader 改写的 `Range`，拖到哪里都从片头播。日志里看不出来，改这里时要对比画面；
   - 时长只能读 `AVPlayerItem.duration`，不能读 `asset.duration`：后者同步等服务器响应，在周期回调里会把主线程
     （整个窗口，连同 12s 换线路兜底）卡住，实测最长 40 秒；
   - 集 id 要原样交给 spider：`标题$id` 里 `$` 之后整段都是 id，可能带 `|`；只有没有 `$` 的旧格式才按 `|` 拆；
@@ -158,7 +167,7 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   - 支持 ASS/SSA 字幕（只取 [Events] 的 Dialogue，剥 `{…}` 样式与 `\N` 换行）；
   - 直播列表落盘缓存（`Application Support/TVBoxMac/LiveCache`，网络失败、或服务器有应答但列表是空的时，兜底 7 天）；
   - B 站：设置里填 SESSDATA 后 playurl 先试 qn=80（1080P），失败回退 360P；播放时带 Cookie/Referer/UA；
-  - 点播下载：播放器控制条「下载」→ `~/Downloads/TVBoxMac`；mp4 直下，未加密 HLS 存为本地播放列表（加密/fMP4 明确拒绝）；
+  - 点播下载：播放器控制条「下载」→ `~/Downloads/TVBoxMac`；mp4 直下（内容是整个 TS 文件时存成 `.ts`，存成 `.mp4` 会打不开），未加密 HLS 存为本地播放列表（加密/fMP4 明确拒绝）；
   - EPG 频道名兜底：原名单查不到有效节目时，自动尝试去空格/去 HD 后缀/CCTV 连字符等别名；占位节目过滤；
   - 直播 EPG：按 `lives[].epg` 的 JSON 模板（`{NAME}` + `date`）按频道查今天/明天，顶栏显示当前节目、点击弹出未来 12 小时节目单；6 小时缓存，失败静默；
   - 非 B 站 DASH 只给明确提示（AVPlayer 不支持 MPD，无通用回退）。

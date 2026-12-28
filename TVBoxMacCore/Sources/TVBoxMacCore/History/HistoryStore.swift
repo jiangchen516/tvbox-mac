@@ -39,6 +39,13 @@ public struct Favorite: Codable, Sendable, Identifiable, Hashable {
 
     public var id: String { "\(site)#\(vodIdString ?? String(vodId))" }
 
+    /// 从收藏打开详情用的条目：id 必须和收藏时一致，详情页才认得出「已收藏」
+    public var vod: Vod {
+        var vod = Vod(vod_id: vodId, vod_name: vodName, vod_pic: vodPic)
+        vod.vodIdString = vodIdString
+        return vod
+    }
+
     public init(site: String, vodId: Int, vodIdString: String? = nil, vodName: String,
                 vodPic: String? = nil, addedAt: Date = .now) {
         self.site = site

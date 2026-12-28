@@ -32,4 +32,17 @@ final class PlayerControllerTests: XCTestCase {
         controller.announcePlaybackFailure("403 Forbidden")
         XCTAssertEqual(controller.error, "403 Forbidden")
     }
+
+    /// AVPlayer 认不出格式时会先看看是不是 TS 文件；不是的话，原来的失败原因照样要到达 UI
+    func testUnreadableFileStillReportsItsFailure() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+        try Data(repeating: 7, count: 4_000).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let controller = PlayerController()
+        controller.play(url: file, renew: { file })
+        for _ in 0..<100 where controller.error == nil { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertNotNil(controller.error)
+        controller.stop()
+    }
 }

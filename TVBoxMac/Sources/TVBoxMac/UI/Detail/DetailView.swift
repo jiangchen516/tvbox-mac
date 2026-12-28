@@ -17,6 +17,7 @@ struct DetailView: View {
     @State private var loadingDetail: Bool = true
     // 详情接口失败原因（源不可用/接口与配置不匹配）：空态时透出，别让用户以为「这片真没集数」
     @State private var detailError: String?
+    @State private var searchingAllSites = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -74,6 +75,9 @@ struct DetailView: View {
             }
         }
         .onAppear { loadDetail() }
+        .sheet(isPresented: $searchingAllSites) {
+            AllSitesSearchSheet(keyword: (fullVod ?? vod).vod_name)
+        }
         .onChange(of: playerSession.payload?.episode.id) { _ in
             // 播放器换线路/换集时，详情页自动跟随到正在播放的线路
             // （否则高亮留在原线路的列表里，看起来像没切换）
@@ -117,7 +121,7 @@ struct DetailView: View {
                 if let content = (fullVod ?? vod).vod_content, !content.isEmpty {
                     Text(content).font(.callout).lineLimit(4).foregroundStyle(.secondary)
                 }
-                HStack {
+                HStack(spacing: 16) {
                     Button {
                         toggleFavorite()
                     } label: {
@@ -125,6 +129,13 @@ struct DetailView: View {
                               systemImage: isFavorite ? "heart.fill" : "heart")
                     }
                     .buttonStyle(.borderless)
+                    Button {
+                        searchingAllSites = true
+                    } label: {
+                        Label("全站搜索", systemImage: "magnifyingglass")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("在全部启用的源里搜索「\((fullVod ?? vod).vod_name)」")
                     Spacer()
                 }
             }

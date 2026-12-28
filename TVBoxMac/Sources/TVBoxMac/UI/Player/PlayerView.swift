@@ -728,7 +728,12 @@ struct PlayerView: View {
                 let playable = try await appState.streamPreflight.prepare(url, headers: headers, original: resolution.original)
                 PlayerLog.append("✔ 播放预检通过（\(playable == url ? "代理播放列表" : "上游直链")）")
                 controller.play(url: playable, headers: headers, resumeAt: resumeAt,
-                                autoPlay: autoPlay, retryWhilePaused: retryWhilePaused)
+                                autoPlay: autoPlay, retryWhilePaused: retryWhilePaused,
+                                renew: { [client = appState.client, preflight = appState.streamPreflight, site, vod, episode, headers] in
+                    let fresh = try await client.resolvePlay(site: site, vod: vod, episode: episode)
+                    guard let url = URL(string: fresh.url) else { throw URLError(.badURL) }
+                    return try await preflight.prepare(url, headers: headers, original: fresh.original)
+                })
                 playUrl = playable
                 playHeaders = headers
                 // 源内置字幕：自动加载（失败只记日志，不打扰播放）

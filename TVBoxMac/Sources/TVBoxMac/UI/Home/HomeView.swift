@@ -22,6 +22,7 @@ struct HomeView: View {
                         appState.allSearchKeyword = kw
                         appState.showHome = false
                         appState.showHistory = false
+                        appState.showFavorites = false
                         appState.showLive = false
                         appState.showAllSearch = true
                     }
@@ -31,6 +32,7 @@ struct HomeView: View {
                     appState.selectedSite = nil
                     appState.showAllSearch = false
                     appState.showHistory = false
+                    appState.showFavorites = false
                     appState.showLive = false
                     appState.showHome = true
                 } label: {
@@ -53,6 +55,7 @@ struct HomeView: View {
                     appState.showHome = false
                     appState.showLive = false
                     appState.showHistory = true
+                    appState.showFavorites = false
                 } label: {
                     Label("观看历史", systemImage: "clock.arrow.circlepath")
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -71,7 +74,29 @@ struct HomeView: View {
                     appState.selectedSite = nil
                     appState.showAllSearch = false
                     appState.showHome = false
+                    appState.showLive = false
                     appState.showHistory = false
+                    appState.showFavorites = true
+                } label: {
+                    Label("我的收藏", systemImage: "heart")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 3)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(appState.showFavorites ? Color.accentColor : Color.primary)
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(appState.showFavorites ? Color.accentColor.opacity(0.18) : .clear)
+                        .padding(.horizontal, 4)
+                )
+                .help("在影片详情里点「收藏」的影片")
+
+                Button {
+                    appState.selectedSite = nil
+                    appState.showAllSearch = false
+                    appState.showHome = false
+                    appState.showHistory = false
+                    appState.showFavorites = false
                     appState.showLive = true
                 } label: {
                     Label("电视直播", systemImage: "antenna.radiowaves.left.and.right")

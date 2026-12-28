@@ -59,11 +59,18 @@ public actor DownloadManager {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw DownloadError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? 0)
         }
-        let ext = mediaURL.pathExtension.isEmpty ? "mp4" : mediaURL.pathExtension
+        let head = try? FileHandle(forReadingFrom: temp).read(upToCount: 1024)
+        let ext = Self.fileExtension(for: mediaURL, head: head ?? Data())
         let dest = directory.appendingPathComponent("\(safe).\(ext)")
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: temp, to: dest)
         return DownloadResult(url: dest, isPlaylist: false)
+    }
+
+    /// 有的直链内容是整个 TS 文件，扩展名却没有或不对：存成 .mp4 会打不开
+    static func fileExtension(for url: URL, head: Data) -> String {
+        if TransportStream.isTransportStream([UInt8](head)) { return "ts" }
+        return url.pathExtension.isEmpty ? "mp4" : url.pathExtension
     }
 
     private func downloadHLS(_ url: URL, headers: [String: String], safe: String) async throws -> DownloadResult {

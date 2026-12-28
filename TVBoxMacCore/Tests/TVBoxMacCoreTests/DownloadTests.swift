@@ -41,4 +41,13 @@ final class DownloadTests: XCTestCase {
     func testSanitizeTitle() {
         XCTAssertEqual(DownloadManager.sanitize("片名/第1集: 试看"), "片名-第1集- 试看")
     }
+
+    /// 直链常常没有扩展名，内容却是整个 TS 文件：存成 .mp4 会打不开
+    func testTransportStreamIsSavedAsTS() throws {
+        let link = try XCTUnwrap(URL(string: "https://cdn.example/abc?sign=1"))
+        let ts = Data((0..<5 * 188).map { $0 % 188 == 0 ? 0x47 : 0xff })
+        XCTAssertEqual(DownloadManager.fileExtension(for: link, head: ts), "ts")
+        XCTAssertEqual(DownloadManager.fileExtension(for: link, head: Data("....ftypisom".utf8)), "mp4")
+        XCTAssertEqual(DownloadManager.fileExtension(for: try XCTUnwrap(URL(string: "https://cdn.example/a.mkv")), head: Data()), "mkv")
+    }
 }

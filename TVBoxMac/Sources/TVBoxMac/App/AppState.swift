@@ -9,6 +9,7 @@ final class AppState: ObservableObject {
     @Published var showHome: Bool = true         // 推荐首页（启动默认）
     @Published var showAllSearch: Bool = false   // 全站搜索模式（侧栏搜索框回车触发）
     @Published var showHistory: Bool = false     // 观看历史页面
+    @Published var showFavorites: Bool = false   // 我的收藏页面
     @Published var showLive: Bool = false        // 电视直播页面
     @Published var liveSources: [LiveSource] = [] // 启用配置里的 lives（已解析相对 URL）
     @Published var allSearchKeyword: String = "" // 全站搜索的已提交关键词
@@ -150,6 +151,7 @@ final class AppState: ObservableObject {
             showHome = true
             showAllSearch = false
             showHistory = false
+            showFavorites = false
             showLive = false
             selectedSite = nil
         }
@@ -253,6 +255,7 @@ final class AppState: ObservableObject {
         if let id = selectedSite?.id {
             showHome = false
             showHistory = false
+            showFavorites = false
             showLive = false
             UserDefaults.standard.set(id, forKey: Self.lastSiteKey)
         }

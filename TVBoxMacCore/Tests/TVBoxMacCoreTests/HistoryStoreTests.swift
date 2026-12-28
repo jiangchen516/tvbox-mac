@@ -101,4 +101,14 @@ final class HistoryStoreTests: XCTestCase {
         let found = await HistoryStore(directory: tmp).isFavorite(id: "s#7")
         XCTAssertTrue(found)
     }
+
+    /// 从收藏打开的影片要和收藏时是同一个 id（字符串 id 的源 vod_id 都是 0）
+    func testFavoriteOpensTheSameTitle() {
+        for (number, text) in [(0, "msearch|a"), (42, nil)] as [(Int, String?)] {
+            let favorite = Favorite(site: "s", vodId: number, vodIdString: text, vodName: "片", vodPic: "https://e.example/a.jpg")
+            XCTAssertEqual("s#\(favorite.vod.displayId)", favorite.id)
+            XCTAssertEqual(favorite.vod.vod_name, "片")
+            XCTAssertEqual(favorite.vod.vod_pic, "https://e.example/a.jpg")
+        }
+    }
 }

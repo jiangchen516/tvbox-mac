@@ -1,4 +1,4 @@
-// AllSitesSearchSheet.swift — 首页海报点击后的全站搜索弹层
+// AllSitesSearchSheet.swift — 全站搜索弹层（首页海报、详情页的「全站搜索」）
 // 与全站搜索页同一策略：流式出结果、限制并发、单站超时、可取消。
 import SwiftUI
 import TVBoxMacCore
@@ -7,8 +7,8 @@ struct AllSitesSearchSheet: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.dismiss) private var dismiss
 
-    let keyword: String
-
+    @State private var text: String      // 搜索框：默认是影片原名，可以改
+    @State private var keyword = ""      // 当前结果对应的搜索词
     @State private var groups: [SiteSearchGroup] = []
     @State private var failures: [SiteSearchFailure] = []
     @State private var searched: Int = 0
@@ -22,6 +22,8 @@ struct AllSitesSearchSheet: View {
         let vod: Vod
         var id: String { "\(site.id)#\(vod.id)" }
     }
+
+    init(keyword: String) { _text = State(initialValue: keyword) }
 
     private let perSiteTimeout: TimeInterval = 12
     private let maxConcurrent = 6
@@ -44,27 +46,28 @@ struct AllSitesSearchSheet: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("「\(keyword)」的全站结果").font(.title3.bold())
-                    Text(running
-                         ? "搜索中 \(searched)/\(total) 站 · 已找到 \(foundCount) 条（结果陆续出现）"
-                         : "共 \(groups.count) 个源 · \(foundCount) 条结果"
-                           + (failures.isEmpty ? "" : " · \(failures.count) 个源不可用/超时"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
+            HStack {
+                TextField("影片名，可修改后回车重新搜索", text: $text)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.title3)
+                    .onSubmit { start() }
+                Button("搜索") { start() }
                 if running {
-                    ProgressView().controlSize(.small)
                     Button("停止") {
                         task?.cancel()
                         running = false
                     }
-                } else {
-                    Button("重试") { start() }
                 }
                 Button("关闭") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+            }
+            HStack(spacing: 6) {
+                if running { ProgressView().controlSize(.small) }
+                Text(running
+                     ? "正在全站搜索「\(keyword)」：\(searched)/\(total) 站 · 已找到 \(foundCount) 条（结果陆续出现）"
+                     : "「\(keyword)」共 \(groups.count) 个源 · \(foundCount) 条结果"
+                       + (failures.isEmpty ? "" : " · \(failures.count) 个源不可用/超时"))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if running {
                 ProgressView(value: Double(searched), total: Double(max(total, 1)))
@@ -117,7 +120,13 @@ struct AllSitesSearchSheet: View {
     }
 
     private func start() {
+        let kw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !kw.isEmpty else {
+            if task == nil { running = false }   // 片名为空：等用户输入，别一直转圈
+            return
+        }
         task?.cancel()
+        keyword = kw
         groups = []
         failures = []
         searched = 0
@@ -125,7 +134,6 @@ struct AllSitesSearchSheet: View {
         // 只搜索声明支持搜索的站点（searchable=0 多是文件浏览/设置类入口），与全站搜索页一致
         let sites = appState.enabledSites.filter { $0.searchable == 1 }
         total = sites.count
-        let kw = keyword
         PlayerLog.append("🔎 首页海报搜索「\(kw)」：\(sites.count) 个启用站点")
         task = Task {
             await withTaskGroup(of: SiteSearchOutcome.self) { tg in
@@ -143,6 +151,7 @@ struct AllSitesSearchSheet: View {
                 }
                 addNext()
                 for await outcome in tg {
+                    guard !Task.isCancelled else { return }   // 已改搜别的词，旧结果不能混进来
                     inFlight -= 1
                     if let failure = outcome.failure {
                         failures.append(SiteSearchFailure(site: outcome.site, reason: failure))
@@ -160,6 +169,7 @@ struct AllSitesSearchSheet: View {
                     addNext()
                 }
             }
+            guard !Task.isCancelled else { return }
             running = false
             PlayerLog.append("🔎 首页海报搜索「\(kw)」完成：\(groups.count) 源 / \(foundCount) 条 / \(failures.count) 个不可用")
         }

@@ -42,6 +42,10 @@ public final class PlayerController: ObservableObject {
     private var statusObservation: NSKeyValueObservation?
     private var tcObservation: NSKeyValueObservation?
     private var bridgeLoader: BridgePlaylistLoader?   // AVURLAsset 只弱引用它，这里负责持有
+    private var transportStream: TransportStreamServer?   // 整个 TS 文件的本机分段服务，播放期间要一直持有
+    private var transportStreamTask: Task<Void, Never>?
+    /// AVPlayer 认不出格式时，看看是不是整个 TS 文件；参数是原来的失败原因。每次 play 最多用一次
+    private var retryAsTransportStream: ((String) -> Void)?
 
     public init() {
         self.player = AVPlayer()
@@ -78,8 +82,16 @@ public final class PlayerController: ObservableObject {
                 // 不能只依赖周期 time observer：流卡死/403 时它不保证触发，
                 // 换线路和错误提示都会失灵（表现为黑屏无反馈）。
                 let message = item.error?.localizedDescription ?? "播放失败"
+                let unknownFormat = [.fileFormatNotRecognized, .fileFailedToParse].contains((item.error as? AVError)?.code)
                 DispatchQueue.main.async { [weak self] in
-                    self?.announcePlaybackFailure(message)
+                    guard let self, self.player.currentItem === item else { return }
+                    if unknownFormat, let retry = self.retryAsTransportStream {
+                        self.retryAsTransportStream = nil
+                        self.player.replaceCurrentItem(with: nil)   // 否则周期 observer 会抢先把失败报给界面
+                        retry(message)
+                    } else {
+                        self.announcePlaybackFailure(message)
+                    }
                 }
             }
         }
@@ -165,8 +177,12 @@ public final class PlayerController: ObservableObject {
                 // 网速：AVPlayerItemAccessLog 的实测吞吐（bps），限频 5s 一次（降低对加载管线的干扰）
                 if CACurrentMediaTime() - s.lastSpeedRead >= 5 {
                     s.lastSpeedRead = CACurrentMediaTime()
-                    Self.readNetworkSpeed(from: item) { [weak self] bps in
-                        self?.networkSpeed = bps
+                    if let server = s.transportStream {
+                        Task { [weak self] in self?.networkSpeed = await server.speed }
+                    } else {
+                        Self.readNetworkSpeed(from: item) { [weak self] bps in
+                            self?.networkSpeed = bps
+                        }
                     }
                 }
             }
@@ -229,7 +245,10 @@ public final class PlayerController: ObservableObject {
                   !s.initialTimeoutFired,
                   s.player.currentItem?.status != .readyToPlay,
                   s.bufferedTime == 0 else { return }
+            // 分段播放 TS 时服务器肯定有响应，只是续播要先取好几 MB：再等一轮
+            if s.transportStream != nil, CACurrentMediaTime() - s.playStartCAC < 20 { return s.scheduleInitialTimeout() }
             s.initialTimeoutFired = true
+            s.transportStreamTask?.cancel()
             PlayerLog.append("❌ 初始加载超时：12s 无数据（分段 CDN 无响应）→ 触发换线路")
             s.error = "流服务器 12 秒无数据（分段 CDN 无响应），自动换线路中…"
         }
@@ -238,14 +257,30 @@ public final class PlayerController: ObservableObject {
     }
 
     /// 重建媒体项；resumeAt 用于断流重连，autoPlay=false 用于睡眠唤醒后保持暂停。
+    /// - Parameter renew: 重新解析这一集，返回新的地址。给了它，服务器直接返回整个 TS 文件时也能播
     public func play(
         url: URL,
         headers: [String: String] = [:],
         resumeAt: Double? = nil,
         autoPlay: Bool = true,
-        retryWhilePaused: Bool = false
+        retryWhilePaused: Bool = false,
+        renew: (@Sendable () async throws -> URL)? = nil
     ) {
         error = nil
+        transportStreamTask?.cancel()
+        transportStream = nil
+        retryAsTransportStream = renew.map { renew in
+            { [weak self] failure in
+                self?.transportStreamTask = Task { [weak self] in
+                    let server = try? await TransportStreamServer.open(url, headers: headers, renew: renew)
+                    guard let self, !Task.isCancelled else { return }
+                    guard let server else { return self.announcePlaybackFailure(failure) }
+                    PlayerLog.append("▶ 服务器给的是整个 TS 文件，改为本机分段播放")
+                    self.play(url: server.playlist, resumeAt: resumeAt, autoPlay: autoPlay, retryWhilePaused: retryWhilePaused)
+                    self.transportStream = server
+                }
+            }
+        }
         ensureObservers()
         PlayerLog.append("▶ play \(url.absoluteString) headers=\(headers.isEmpty ? "无" : "\(headers.count) 项")")
         var opts: [String: Any] = [:]
@@ -409,6 +444,9 @@ public final class PlayerController: ObservableObject {
         reconnectWhilePaused = false
         saveTask?.cancel()
         initialTimeoutWork?.cancel()
+        transportStreamTask?.cancel()
+        transportStream = nil
+        retryAsTransportStream = nil
         savePosition()
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -437,7 +475,7 @@ public final class PlayerController {
     public var isUserPaused: Bool { false }
 
     public init() {}
-    public func play(url: URL, headers: [String: String] = [:], resumeAt: Double? = nil, autoPlay: Bool = true, retryWhilePaused: Bool = false) {}
+    public func play(url: URL, headers: [String: String] = [:], resumeAt: Double? = nil, autoPlay: Bool = true, retryWhilePaused: Bool = false, renew: (@Sendable () async throws -> URL)? = nil) {}
     public func setPositionKey(_ key: String) {}
     public func pause() {}
     public func resume() {}
