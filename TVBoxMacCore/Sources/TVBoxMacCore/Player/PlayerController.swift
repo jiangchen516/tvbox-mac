@@ -216,7 +216,7 @@ public final class PlayerController: ObservableObject {
             reconnectWhilePaused = false
             player.pause()
             isPlaying = false
-            error = "播放连接中断，已自动重试 3 次；点击重连继续"
+            error = "播放连接中断，已自动重试 3 次"
             PlayerLog.append("❌ 自动重连已达 3 次上限")
             return
         }
@@ -250,7 +250,7 @@ public final class PlayerController: ObservableObject {
             s.initialTimeoutFired = true
             s.transportStreamTask?.cancel()
             PlayerLog.append("❌ 初始加载超时：12s 无数据（分段 CDN 无响应）→ 触发换线路")
-            s.error = "流服务器 12 秒无数据（分段 CDN 无响应），自动换线路中…"
+            s.error = "流服务器 12 秒无数据（分段 CDN 无响应）"
         }
         initialTimeoutWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: work)
@@ -314,7 +314,7 @@ public final class PlayerController: ObservableObject {
         if let resumeAt {
             savedPosition = resumeAt
         } else if let key = positionKey {
-            savedPosition = UserDefaults.standard.double(forKey: "tvboxpos.\(key)")
+            savedPosition = Self.savedPosition(key)
         } else {
             savedPosition = nil
         }
@@ -379,7 +379,28 @@ public final class PlayerController: ObservableObject {
         }
     }
 
-    public func setPositionKey(_ key: String) { positionKey = key }
+    /// - Parameter old: 以前每条线路各记各的：把这条线路的旧位置搬过来，两边都有时取看得更远的
+    public func setPositionKey(_ key: String, old: String? = nil) {
+        positionKey = key
+        guard let old, old != key, let position = Self.savedPosition(old) else { return }
+        Self.setPosition(max(position, Self.savedPosition(key) ?? 0), for: key)
+        Self.setPosition(nil, for: old)
+    }
+
+    /// 换到一条认不出是同一集的线路前，把现在的位置抄给它
+    public func handOverPosition(to key: String) {
+        savePosition()
+        guard let positionKey, let position = Self.savedPosition(positionKey) else { return }
+        Self.setPosition(position, for: key)
+    }
+
+    private static func savedPosition(_ key: String) -> Double? {
+        UserDefaults.standard.object(forKey: "tvboxpos.\(key)") as? Double
+    }
+
+    private static func setPosition(_ position: Double?, for key: String) {
+        UserDefaults.standard.set(position, forKey: "tvboxpos.\(key)")
+    }
 
     public func pause() {
         isUserPaused = true
@@ -433,7 +454,9 @@ public final class PlayerController: ObservableObject {
 
     public func savePosition() {
         guard let key = positionKey, currentTime > 0 else { return }
-        UserDefaults.standard.set(currentTime, forKey: "tvboxpos.\(key)")
+        // 看完的集下次从头放，不要停在片尾
+        let finished = duration > 0 && duration - currentTime < 10
+        Self.setPosition(finished ? nil : currentTime, for: key)
     }
 
     public func stop() {
@@ -448,6 +471,7 @@ public final class PlayerController: ObservableObject {
         transportStream = nil
         retryAsTransportStream = nil
         savePosition()
+        currentTime = 0   // 关窗口会停两次，第二次不能再存
         player.pause()
         player.replaceCurrentItem(with: nil)
         bufferedTime = 0
@@ -476,7 +500,8 @@ public final class PlayerController {
 
     public init() {}
     public func play(url: URL, headers: [String: String] = [:], resumeAt: Double? = nil, autoPlay: Bool = true, retryWhilePaused: Bool = false, renew: (@Sendable () async throws -> URL)? = nil) {}
-    public func setPositionKey(_ key: String) {}
+    public func setPositionKey(_ key: String, old: String? = nil) {}
+    public func handOverPosition(to key: String) {}
     public func pause() {}
     public func resume() {}
     public func togglePlayPause() {}

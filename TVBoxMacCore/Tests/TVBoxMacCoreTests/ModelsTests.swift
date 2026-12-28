@@ -131,4 +131,35 @@ final class ModelsTests: XCTestCase {
         let s2 = Site(name: "无key", api: "https://b.com/")
         XCTAssertEqual(s2.id, "无key|https://b.com/")
     }
+
+    /// 源返回超出整数范围的数字时不能闪退
+    func testHugeNumbersDoNotCrash() throws {
+        let vod = try JSONDecoder().decode(Vod.self, from: Data(#"{"vod_id": 1e300, "vod_name": "片"}"#.utf8))
+        XCTAssertEqual(vod.vod_id, 0)
+        XCTAssertNil(LenientJSON.int(.number(-1e19)))
+        XCTAssertEqual(LenientJSON.int(.number(2.9)), 2)
+        XCTAssertEqual(JSONValue.number(1e19).stringValue, "10000000000000000000")
+        XCTAssertEqual(JSONValue.number(42).stringValue, "42")
+        XCTAssertEqual(JSONValue.number(2.5).stringValue, "2.5")
+    }
+
+    /// 续播位置记在第一条线路的同一集名下，所有线路共用，换线路才能接着看
+    func testSameEpisodeOnAnotherLineSharesItsPosition() {
+        func vod(_ lines: [[String]]) -> Vod {
+            Vod(vod_id: 1, vod_name: "片", vod_play_from: lines.indices.map { "线路\($0 + 1)" }.joined(separator: "$$$"),
+                vod_play_url: lines.map { $0.map { "\($0)$http://x.example/\($0)" }.joined(separator: "#") }.joined(separator: "$$$"))
+        }
+        func shared(_ lines: [[String]], line: Int, episode: Int) -> String {
+            let vod = vod(lines), match = vod.sameEpisodeOnFirstLine(vod.episodes(group: "线路\(line)")[episode])
+            return "\(match.group) \(match.title)"
+        }
+        XCTAssertEqual(shared([["第1集", "第2集"], ["第1集", "第2集"]], line: 2, episode: 1), "线路1 第2集")
+        XCTAssertEqual(shared([["第1集", "第2集"], ["第1集", "第2集"]], line: 1, episode: 1), "线路1 第2集")
+        // 倒序排列、又少一集的线路：位置对不上，要按集名
+        XCTAssertEqual(shared([["第3集", "第2集", "第1集"], ["第2集", "第1集"]], line: 2, episode: 0), "线路1 第2集")
+        // 电影各线路的叫法不同，但都只有一集
+        XCTAssertEqual(shared([["正片"], ["HD中字"]], line: 2, episode: 0), "线路1 正片")
+        // 认不出来就各记各的，不能接到别的集
+        XCTAssertEqual(shared([["第3集", "第2集", "第1集"], ["02", "01"]], line: 2, episode: 0), "线路2 02")
+    }
 }

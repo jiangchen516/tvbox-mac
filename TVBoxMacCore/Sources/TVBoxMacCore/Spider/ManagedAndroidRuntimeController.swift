@@ -108,6 +108,8 @@ public actor ManagedAndroidRuntimeController {
     public func stop() {
         guard let process = emulatorProcess else { return }
         if process.isRunning {
+            // 安卓约 30 秒才把新文件写进磁盘，直接终止会让刚下载的 jar 变成打不开的空文件。平时 0.1 秒就好
+            _ = try? runADB(["shell", "sync"], timeout: 1)
             process.terminate()
             let gracefulDeadline = Date().addingTimeInterval(1.5)
             while process.isRunning && Date() < gracefulDeadline {

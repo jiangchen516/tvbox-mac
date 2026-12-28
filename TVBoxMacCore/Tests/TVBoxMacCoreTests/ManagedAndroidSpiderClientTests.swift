@@ -42,6 +42,33 @@ private actor PreparedTransport: AndroidDexBridgeTransport {
     }
 }
 
+/// 断网的模拟器，应答和真的一样：分类报错，列表是空的、不报错；重启后都有内容。
+/// hasInternet 为 true 时是模拟器正常、源自己没有内容；hangs 为 true 时断网的请求一直没有应答
+private actor CutOffTransport: AndroidDexBridgeTransport {
+    private let hasInternet: Bool, hangs: Bool
+    private(set) var requests = 0, checks = 0, restarts = 0
+    init(hasInternet: Bool = false, hangs: Bool = false) { self.hasInternet = hasInternet; self.hangs = hangs }
+
+    func send(_ request: AndroidDexBridgeRequest) async throws -> AndroidDexBridgeResponse {
+        requests += 1
+        if hangs, restarts == 0 { try await Task.sleep(nanoseconds: 60_000_000_000) }
+        if request.operation == "categories", restarts == 0 {
+            return AndroidDexBridgeResponse(id: request.id, ok: false, error: "IndexOutOfBoundsException: Index 0 out of bounds for length 0")
+        }
+        let film: JSONValue = .object(["vod_id": .string("a"), "vod_name": .string("片")])
+        return AndroidDexBridgeResponse(id: request.id, ok: true, data: .object([
+            "class": .array([.object(["type_name": .string("电影"), "type_id": .string("1")])]),
+            "list": .array(restarts > 0 ? [film] : [])
+        ]))
+    }
+    /// 自检要花一点时间，中途被取消就得不出结论
+    func isCutOff() async -> Bool {
+        checks += 1
+        return (try? await Task.sleep(nanoseconds: 200_000_000)) != nil && !hasInternet
+    }
+    func restart() async throws { restarts += 1 }
+}
+
 /// 按 B 站公开接口的真实格式应答；和真的一样，拒绝没带 Cookie 却自称浏览器的详情请求
 private struct BilibiliHTTP: HTTPFetching {
     func get(_ url: URL, headers: [String: String]?) async throws -> (data: Data, response: HTTPResponse) {
@@ -433,7 +460,7 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
     }
 
     // UnknownHostException 含 "Exception"，但它是网络失效不是 spider 崩溃——
-    // 网络特征判定必须先于泛化 Exception 包装（noteNetworkFailure 仍拿原文触发自动重启）。
+    // 网络特征判定必须先于泛化 Exception 包装。
     func testNetworkSignatureBridgeErrorGetsNetworkHint() async throws {
         let transport = FakeDexTransport(response: AndroidDexBridgeResponse(
             id: "1", ok: false, error: "java.net.UnknownHostException: api.example.com"
@@ -450,6 +477,74 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
             }
             XCTAssertTrue(message.contains("模拟器网络异常"), "message = \(message)")
             XCTAssertFalse(message.contains("spider 执行崩溃"), "网络失效不该误报为崩溃: \(message)")
+        }
+    }
+
+    /// 用着用着断网：打开一个源就该发现并重启，再问一次，页面照常显示内容，不用用户自己重试
+    func testSourceOpenedWithoutInternetRecoversByItself() async throws {
+        let transport = CutOffTransport()
+        let client = ManagedAndroidSpiderClient(transport: transport)
+        let page = try await client.browse(site: Site(name: "源", api: "csp_S", type: 3), category: "电影", page: 1)
+        let restarts = await transport.restarts
+        XCTAssertEqual(restarts, 1)
+        XCTAssertEqual(page.list.map(\.vod_name), ["片"])
+    }
+
+    /// 搜索时断网，许多源一起失败，自检和重启期间也在继续：只重启一次（第二次会打断正在启动的模拟器），
+    /// 而且每个源都要等它启动好再问一次，否则这场搜索几乎什么都找不到
+    func testManySourcesFailingAtOnceRestartTheEmulatorOnceAndAllRecover() async throws {
+        let transport = CutOffTransport()
+        let found = await searchManySources(ManagedAndroidSpiderClient(transport: transport))
+        let restarts = await transport.restarts
+        XCTAssertEqual(restarts, 1)
+        XCTAssertEqual(found, 12)
+    }
+
+    /// 没搜到很常见：模拟器正常时，一次搜索只自检一次，不重启
+    func testManyEmptyAnswersCheckAWorkingEmulatorOnce() async throws {
+        let transport = CutOffTransport(hasInternet: true)
+        _ = await searchManySources(ManagedAndroidSpiderClient(transport: transport))
+        let checks = await transport.checks, restarts = await transport.restarts
+        XCTAssertEqual(checks, 1)
+        XCTAssertEqual(restarts, 0)
+    }
+
+    /// 自检时换页面、或搜索的限时到了，那次请求会被取消；自检照样要有结论，否则一分钟内都发现不了断网
+    func testCheckFinishesWhenItsRequestIsCancelled() async throws {
+        let transport = CutOffTransport()
+        let client = ManagedAndroidSpiderClient(transport: transport)
+        let search = Task { try? await client.search(site: Site(name: "源", api: "csp_S", type: 3), keyword: "片", page: 1) }
+        let deadline = Date().addingTimeInterval(3)
+        while await transport.checks == 0, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        search.cancel()
+        _ = await search.value
+        let restarts = await transport.restarts
+        XCTAssertEqual(restarts, 1)
+    }
+
+    /// 有的断网是请求一直没有应答，到搜索的 12 秒限时被取消：也要自检，否则整场搜索全部超时都发现不了
+    func testRequestsThatHangUntilTheyAreCancelledAlsoCheckTheEmulator() async throws {
+        let transport = CutOffTransport(hangs: true)
+        let client = ManagedAndroidSpiderClient(transport: transport)
+        let search = Task { try await client.search(site: Site(name: "源", api: "csp_S", type: 3), keyword: "片", page: 1) }
+        let deadline = Date().addingTimeInterval(3)
+        while await transport.requests == 0, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        search.cancel()
+        _ = await search.result
+        let restarts = await transport.restarts
+        XCTAssertEqual(restarts, 1)
+    }
+
+    /// 同时搜 12 个源，返回有结果的个数
+    private func searchManySources(_ client: ManagedAndroidSpiderClient) async -> Int {
+        await withTaskGroup(of: Bool.self) { group in
+            for number in 1...12 {
+                group.addTask {
+                    let page = try? await client.search(site: Site(name: "源\(number)", api: "csp_S", type: 3), keyword: "片", page: 1)
+                    return page?.list.isEmpty == false
+                }
+            }
+            return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
         }
     }
 
@@ -608,5 +703,17 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
             XCTAssertFalse(message.contains("jar 里可能没有"), "不应误导查 jar: \(message)")
             XCTAssertFalse(message.contains("operation="), "调试后缀不该给用户: \(message)")
         }
+    }
+
+    /// 不同配置里 key 相同的源可能完全不是一个站：换一份配置后，不能沿用上一份记下的分类
+    func testCategoriesAreNotSharedBetweenSourcesWithTheSameKey() async throws {
+        func answer(_ name: String) -> AndroidDexBridgeResponse {
+            AndroidDexBridgeResponse(id: "1", ok: true, data: .object(["categories": .array([.string(name)])]))
+        }
+        let client = ManagedAndroidSpiderClient(transport: FakeDexTransport(responses: [answer("NBA"), answer("电影")]))
+        let sports = try await client.categories(site: Site(key: "瓜子", name: "体育", api: "csp_A", type: 3))
+        let films = try await client.categories(site: Site(key: "瓜子", name: "影视", api: "csp_B", type: 3))
+        XCTAssertEqual(sports, ["NBA"])
+        XCTAssertEqual(films, ["电影"])
     }
 }

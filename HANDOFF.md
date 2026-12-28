@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-12-28 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：218/218
+> 更新时间：2026-12-28 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：241/241
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -34,7 +34,7 @@ e4dda5d feat(release): v0.3.0 with changelog and tag-driven release workflow
 
 ```bash
 bash scripts/setup.sh            # 默认：装齐 SDK/AVD/Bridge + 构建 + 打包
-bash scripts/setup.sh --test     # 额外跑 218 个单测
+bash scripts/setup.sh --test     # 额外跑 241 个单测
 bash scripts/setup.sh --run      # 构建后直接运行
 bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 ```
@@ -52,7 +52,7 @@ bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 
 ```bash
 swift build -c release
-swift test                                   # 218 tests
+swift test                                   # 241 tests
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 ```
 
@@ -132,7 +132,7 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   泛化 Java 异常（Exception/Error:）→「源内部错误（spider 执行崩溃）」；其余原样。判定顺序：类缺失 →
   网络特征 → 泛化 Exception → 原样（UnknownHostException 含 "Exception" 但是网络问题，顺序不能反）。
   枚举 errorDescription 不再叠加「Android Dex Bridge 错误:」前缀；空数据消息去掉 operation/api/jar 调试后缀
-  （细节在 PlayerLog `Bridge← … 空数据` 行）；noteNetworkFailure 仍拿原文识别 DNS 签名（连续 3 次自动重启运行时）。
+  （细节在 PlayerLog `Bridge← … 空数据` 行）。这里的「模拟器网络异常」只是按错误文字猜的，模拟器是否真的断网由自检判断（见下）。
   浏览页已移除「错误」模态弹窗：错误显示在内容区 +「重试」按钮，翻页失败在网格底部低调提示。
 - 播放器：
   - 单击视频画面暂停/播放（激活点击、标题栏、控制条不触发）；
@@ -167,23 +167,40 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   - 支持 ASS/SSA 字幕（只取 [Events] 的 Dialogue，剥 `{…}` 样式与 `\N` 换行）；
   - 直播列表落盘缓存（`Application Support/TVBoxMac/LiveCache`，网络失败、或服务器有应答但列表是空的时，兜底 7 天）；
   - B 站：设置里填 SESSDATA 后 playurl 先试 qn=80（1080P），失败回退 360P；播放时带 Cookie/Referer/UA；
-  - 点播下载：播放器控制条「下载」→ `~/Downloads/TVBoxMac`；mp4 直下（内容是整个 TS 文件时存成 `.ts`，存成 `.mp4` 会打不开），未加密 HLS 存为本地播放列表（加密/fMP4 明确拒绝）；
+  - 点播下载：播放器控制条「下载」→ `~/Downloads/TVBoxMac`；mp4 直下（内容是整个 TS 文件时存成 `.ts`，存成 `.mp4` 会打不开），未加密 HLS 存为本地播放列表（加密/fMP4 明确拒绝）。
+    是不是播放列表看内容，不看地址：安卓代理的地址里没有 `.m3u8`；这种列表和播放时一样，要先经 `BridgePlaylist.rewrite`；
   - EPG 频道名兜底：原名单查不到有效节目时，自动尝试去空格/去 HD 后缀/CCTV 连字符等别名；占位节目过滤；
   - 直播 EPG：按 `lives[].epg` 的 JSON 模板（`{NAME}` + `date`）按频道查今天/明天，顶栏显示当前节目、点击弹出未来 12 小时节目单；6 小时缓存，失败静默；
   - 非 B 站 DASH 只给明确提示（AVPlayer 不支持 MPD，无通用回退）。
   - 双击全屏、Esc 退出、原生全屏 Space；图钉置顶；
   - 暂停恢复不误重连；播放停滞 10s 自动重取流并续播（≤3 次）；
+  - 续播位置按集记、不按线路记：记在第一条线路的同一集名下（`Vod.sameEpisodeOnFirstLine`：先按集名，再在集数相同时按位置），
+    换线路、隔天打开别的线路都接着看；认不出是同一集的线路，在播放器里换过去时把位置抄给它。以前每条线路各记的位置打开时自动搬过来。
+    离结尾不到 10 秒算看完，下次从头放。已知的例外：个别源用「线路」来分季，不同季的同名集会共用一个位置；
+  - 播放失败同一时间只有一条提示：正在换线路（橙色），或播不了的原因加「重试」（红色，`PlayerView.failure`）。「重试」会清掉失败标记、
+    重新解析，并从断开处或上次的位置继续；
   - Mac 睡眠唤醒后重取流并定位，但保持暂停，绝不自动播放。
 - B 站 DASH（哔哔合集）：识别 `application/dash+xml` + 数组 url，改用
   `api.bilibili.com/x/player/playurl?avid=&cid=&fnval=1` 取 mp4；播放时注入
   B 站 UA + Referer。匿名上限 360P。
-- 模拟器 DNS 失效：连续 3 次网络类错误自动重启运行时；设置页有手动「重启 Android 运行时」。
+- 用着用着断网（`ManagedAndroidSpiderClient.restartedAfterLosingInternet`，2026-12-28）：源报错、没有应答或列表为空时，让模拟器自检
+  （`EmulatorNetworkCheck`，约 0.3 秒，每分钟最多一次），确实上不了网才重启运行时（10 分钟内不重复），然后把这次请求、以及这期间失败的
+  其他请求重发一次。设置页有手动「重启 Android 运行时」。
+  - 不能看应答猜：断网时多数源只返回空列表、不报错；而源的服务器回空内容时，jar 报的 `End of input at character 0` 又和断网时一模一样。
+    以前按这类错误连续 3 次就重启：真断网时常常凑不够，某个源出问题时反而会凑够，在搜索途中白白重启。
+  - 也不能靠「有别的源正常」来排除：断网可能只断一半，个别源还通。12-27 晚上「多数源同时瞬间失败」基本可以确定就是 IPv4 断了，
+    当时光影一直正常；在测试模拟器里只断 IPv4，糯米、文采、荐片报的错与当晚相同，自检也判定为断网。
+  - 只有域名解析失效时会晚一分钟左右才发现：安卓还记得那三个网站的地址，第一次自检会通过。
 - jar 更新（`ManagedAndroidSpiderClient.jarAddress`）：Bridge 按地址缓存 jar，而作者更新 jar 时往往只换配置里的
   `;md5;校验值`。所以把校验值接在地址的 `#` 后面当版本号（不会发给服务器，旧文件也不动）；新版本先用
   `地址#校验值;md5;校验值` 让 Bridge 下载并核对，通过才换过去，否则继续用手头的、下次启动再试。
   正在用的版本记在 UserDefaults `tvboxmac.jarsInUse`，日志关键字 `📦`。
   不要把校验值直接交给 Bridge 去核对正在用的那份：不符时它会先删掉旧文件，源就全坏了。
   没写校验值的 jar 没有更新信号，仍然只下载一次。
+- 停止模拟器前必须先 `adb shell sync`（2026-12-28 修复）：安卓约 30 秒才把新文件写进磁盘，直接终止会让刚下载的 jar 变成
+  0 字节的只读文件，Bridge 从此每次都报 `open failed: EACCES`、不会重新下载，这份配置的源全部打不开，重启也没用。
+  首次启用一份配置后很快退出就会遇到。已经坏掉的由 `replaceEmptyJar` 换一个地址重新下载，并把这次请求重发一次；
+  日志 `📦 模拟器里的 jar 是空文件`。
 - Bridge 崩溃自动恢复（`ManagedAndroidSpiderRuntime.send` → `reviveBridge`）：某个源的 jar 在后台线程抛异常会带走整个
   Bridge 进程，Android 只把进程拉起来、服务不恢复，此前所有 jar 源会一直断到重启 App。现在连接断开时重新 `am start`
   并重发一次请求，日志 `♻️ Bridge 没有应答`。实测触发者：「网盘应用」（`csp_PanMarket`）。
@@ -205,6 +222,11 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   新的直接接手（用户换了一部），不能拒绝。
 - 影片身份一律用 `Vod.displayId`，不要用 `vod_id`（复合字符串 id 的源 `vod_id` 全是 0）：续播位置、收藏、
   「正在播放」高亮都按它区分；从历史续播时用记录补上详情缺失的 id/片名（`DetailView.merged`）。
+- 源的身份用 `Site.id`。不同配置常用同一个 key（用户的 30 份配置里有 378 个重复），内容却可能完全不同，例如「瓜子」在一份里是
+  体育，在另一份里是影视。同时启用时，后启用的那份 id 带后缀（`ConfigStore.separatingDuplicates`），先启用的不变，已有的历史
+  和收藏才对得上。所以按记下的 id 找源要用 `enabledSites.site(withID:)`；缓存要以整个 `Site` 为键，只用 id 的话，切换配置后会
+  拿到上一份的内容。
+- 源返回的数字可能超出整数范围：转整数用 `Int(exactly:)`，直接 `Int(n)` 会闪退。
 - 观看历史：点击记录打开信息页，播放按钮直接续播；支持单条删除/清空；旧记录可补图。
 - 电视直播：配置 `lives` → 在线 m3u/txt 频道列表或内联 `channels` 数组；支持 `,#genre#` 分组、`#` 多线路合并、
   UTF-8/GB18030/base64 容错、频道搜索、播放器内线路切换、线路失败自动回退、全屏时频道栏隐藏（左边缘滑出）/置顶；
@@ -222,16 +244,15 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
    无需再改 UI；源恢复后自动恢复正常。
 2. **DASH 通用性**：目前只对 B 站做了 mp4 回退；其他 DASH 源仍会提示不支持。
 3. **托管运行时冷启动慢**：首次 jar 源要等模拟器/Bridge；设置里可开「启动时预热」。
-4. **模拟器偶发「多数源同时瞬间失败」，成因未查明**（2026-12-27 用户会话）：糯米瞬间崩溃、比特返回空列表、光影交出
-   未处理的播放列表，重启运行时后全部恢复。在副本里拦掉模拟器的 IPv4 能重现前两个症状，但没抓到原始现场。
-   再出现时先看日志里那次启动的 `🌐 模拟器联网自检`：多数打不开就是断网，否则要另找原因。
-5. **直播限制**：只支持 `lives` 的在线 m3u/txt 列表或内联 `channels`；spider 动态直播、EPG 回看未做
+4. **直播限制**：只支持 `lives` 的在线 m3u/txt 列表或内联 `channels`；spider 动态直播、EPG 回看未做
    （EPG 当前节目/节目单与频道台标已实现）；指向 `127.0.0.1` 的直播源由安卓里的源程序提供，连不上时说明不支持；非 http(s) 地址（如 `proxy://`）只提示不支持。
-6. **未做**：小程序框架、网盘/登录类源、正式签名与 Release 分发。
-7. **JS Spider 范围**：只认全局的 `search_video` / `home_video` / `detail_video` / `play_video`；
+5. **未做**：小程序框架、网盘/登录类源、正式签名与 Release 分发。
+6. **JS Spider 范围**：只认全局的 `search_video` / `home_video` / `detail_video` / `play_video`；
    ES module 脚本（`export default`，如 drpy 类）未实现。
-8. **版本 0.5.0**：2026-12-27 已 bump，还没打 tag、没推送，先日常使用一天再发布。推送 `v*` tag 会自动构建并公开发布
+7. **版本 0.5.0**：2026-12-27 已 bump，代码已推送到 main，还没打 tag，先日常使用一两天再发布。推送 `v*` tag 会自动构建并公开发布
    （`.github/workflows/build-macos.yml`）；发布时把 CHANGELOG 里的「未发布」换成日期。上一个发布版是 `v0.4.0`。
+8. **网页解析规则**：只用列表里第一份配置的 `parses`，哪怕它是停用的；而且只要有规则，type=1 源的直链也会先送去解析，可能因此播不了。
+9. **很长的数字 id**：JSON 里超过 16 位的数字 id 会丢失精度（`JSONValue.number` 是 Double），这类影片打不开详情。
 
 ---
 
@@ -254,10 +275,11 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 
 | 现象 | 先看 |
 |---|---|
-| 所有 jar 源同时打不开 | 看日志 `🌐 模拟器联网自检`；模拟器断网或 DNS 失效：设置里重启运行时；或运行 `install-android-runtime.sh` 检查组件 |
+| 所有 jar 源同时打不开 | 看日志 `🌐 模拟器联网自检`；断网会自动重启运行时，没有的话在设置里手动重启；或运行 `install-android-runtime.sh` 检查组件 |
 | 某个源空数据/详情空 | UI 会提示「源不可用」；该源失效或接口与配置不匹配，换源；看日志 `Bridge←` 行 |
 | jar 更新了，源还是旧的 | 看日志 `📦`：新版本下载失败或与校验值不符会继续用旧的；配置没写校验值的 jar 不会自动更新 |
 | 荐片打不开 | 2026-12-27 实测其服务器对首页、分类、详情都回 HTTP 500（搜索正常），两份配置里的都一样，只能等它恢复 |
+| 刚启用的配置，源全都打不开 | 看日志有没有 `open failed: EACCES`：jar 成了空文件，应当紧跟着 `📦 …重新下载`；没有的话说明重新下载也失败了 |
 | 搜索结果少 | 该源搜索重载/超时；看 `🔎 …失败` 与 `⚠️ 海报搜索 …不可用/超时` 日志；UI 结果区有不可用源汇总 |
 | 播放黑屏 | 换线路；看 `▶ play`、`item.status`、`accessLog` |
 | jar 源播放报 -1004 | 播放列表里还有模拟器内部地址没被改写：抓一份列表，看 `BridgePlaylist.rewrite` 是否认得那种写法 |

@@ -96,7 +96,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// App 退出时清理托管安卓模拟器（有界等待，最多 3 秒）
+    /// App 退出时清理托管安卓模拟器（有界等待，最多 4 秒）
     func shutdownManagedRuntime() {
         guard let runtime = managedAndroidRuntime else { return }
         let sem = DispatchSemaphore(value: 0)
@@ -104,7 +104,7 @@ final class AppState: ObservableObject {
             await runtime.stop()
             sem.signal()
         }
-        _ = sem.wait(timeout: .now() + 3)
+        _ = sem.wait(timeout: .now() + 4)
     }
 
     /// - Parameter resetNavigation: 启动后的后台刷新传 false：刷新完成时用户可能已在浏览站点或看直播，
@@ -136,10 +136,11 @@ final class AppState: ObservableObject {
                 }
             }
         }
+        bound = ConfigStore.separatingDuplicates(bound)
         configs = bound
         if !resetNavigation, let current = selectedSite, !enabledSites.contains(current) {
             // 正在浏览的站点定义变了：换成刷新后的同一站点；站点已被移除才回首页
-            selectedSite = enabledSites.first { $0.id == current.id }
+            selectedSite = enabledSites.site(withID: current.id)
             showHome = selectedSite == nil
         }
         liveSources = Self.collectLiveSources(from: bound)

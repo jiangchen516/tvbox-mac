@@ -91,7 +91,8 @@ public enum JSONValue: Codable, Sendable, Hashable {
         switch self {
         case .string(let s): return s
         case .number(let n) where n.isFinite:
-            return n == n.rounded() ? String(Int(n)) : String(n)
+            if let whole = Int(exactly: n) { return String(whole) }   // 超出整数范围时 Int(n) 会闪退
+            return n == n.rounded() ? String(format: "%.0f", n) : String(n)
         case .bool(let b): return String(b)
         default: return nil
         }
@@ -209,7 +210,10 @@ public struct Site: Codable, Sendable, Identifiable, Hashable {
     public var ua: String?
     public var spider: String?
 
-    public var id: String { key.isEmpty ? (name + "|" + api) : key }
+    /// 同时启用的另一份配置里已经有这个 key 时，用来区分的后缀。启动时现算，不写进配置文件
+    public var idSuffix = ""
+
+    public var id: String { (key.isEmpty ? (name + "|" + api) : key) + idSuffix }
 
     /// spider 型站点：type 0/3，或 api 为 csp_ 前缀（TVBox 约定：api 是 spider 类名不是 URL）
     public var isSpiderSite: Bool {
@@ -498,6 +502,16 @@ public extension Vod {
         return from.split(separator: "#", omittingEmptySubsequences: true).map(String.init)
     }
 
+    /// 同一集在第一条线路里是哪一集。续播位置记在它名下，所有线路共用，换线路才能接着看。
+    /// 先按集名找；找不到而两条线路集数一样时按位置（电影常见「正片」对「HD」）。认不出来就返回它自己
+    func sameEpisodeOnFirstLine(_ episode: Episode) -> Episode {
+        guard let first = playGroups.first, first != episode.group else { return episode }
+        let list = episodes(group: first)
+        if let same = list.first(where: { $0.title == episode.title }) { return same }
+        let sameLength = list.count == episodes(group: episode.group).count
+        return sameLength && list.indices.contains(episode.index) ? list[episode.index] : episode
+    }
+
     /// 取指定播放组的剧集列表
     /// vod_play_url: 组间 $$$，组内集间 #，每集 "title|url" 或 "title$url"
     /// （实测真实源两种约定都有：虎牙用 $，苹果CMS 常用 |；title 可空 → "第N集"）
@@ -610,7 +624,7 @@ public enum LenientJSON {
 
     public static func int(_ v: JSONValue?) -> Int? {
         switch v {
-        case .number(let n) where n.isFinite: return Int(n)
+        case .number(let n) where n.isFinite: return Int(exactly: n.rounded(.towardZero))
         case .string(let s): return Int(s)
         default: return nil
         }

@@ -53,14 +53,20 @@ public actor DownloadManager {
         let isHLS = mediaURL.path.lowercased().contains(".m3u8")
             || mediaURL.absoluteString.lowercased().contains(".m3u8?")
         if isHLS {
-            return try await downloadHLS(mediaURL, headers: headers, safe: safe)
+            let text = try await fetchText(mediaURL, headers: headers)
+            return try await downloadHLS(mediaURL, text: text, headers: headers, safe: safe)
         }
         let (temp, response) = try await session.download(for: Self.request(mediaURL, headers: headers))
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw DownloadError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? 0)
         }
-        let head = try? FileHandle(forReadingFrom: temp).read(upToCount: 1024)
-        let ext = Self.fileExtension(for: mediaURL, head: head ?? Data())
+        let head = (try? FileHandle(forReadingFrom: temp).read(upToCount: 1024)) ?? Data()
+        // 安卓代理给的播放列表，地址里没有 .m3u8，只能看内容。生成一次要几秒，已经取到的就直接用
+        if String(decoding: head.prefix(32), as: UTF8.self).contains("#EXTM3U") {
+            let text = String(decoding: try Data(contentsOf: temp), as: UTF8.self)
+            return try await downloadHLS(mediaURL, text: text, headers: headers, safe: safe)
+        }
+        let ext = Self.fileExtension(for: mediaURL, head: head)
         let dest = directory.appendingPathComponent("\(safe).\(ext)")
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: temp, to: dest)
@@ -73,13 +79,19 @@ public actor DownloadManager {
         return url.pathExtension.isEmpty ? "mp4" : url.pathExtension
     }
 
-    private func downloadHLS(_ url: URL, headers: [String: String], safe: String) async throws -> DownloadResult {
+    /// 安卓代理的列表里写的是模拟器内部地址，和播放时一样改成本机能访问的；其他列表原样返回
+    private static func reachable(_ playlist: String, from url: URL) -> String {
+        BridgePlaylist.rewrite(playlist, mediaURL: url)
+            .replacingOccurrences(of: BridgePlaylist.scheme + "://", with: "http://")
+    }
+
+    private func downloadHLS(_ url: URL, text: String, headers: [String: String], safe: String) async throws -> DownloadResult {
         var playlistURL = url
-        var text = try await fetchText(url, headers: headers)
+        var text = Self.reachable(text, from: url)
         if let variant = Self.bestVariant(in: text, base: url) {
             PlayerLog.append("⬇️ HLS 选择最高码率分片列表")
             playlistURL = variant
-            text = try await fetchText(variant, headers: headers)
+            text = Self.reachable(try await fetchText(variant, headers: headers), from: variant)
         }
         if text.contains("#EXT-X-MAP") { throw DownloadError.fMP4Unsupported }
         if Self.isEncrypted(text) { throw DownloadError.encryptedHLS }

@@ -1,6 +1,33 @@
 // DownloadTests.swift — 下载器播放列表解析（离线）
+import Network
 import XCTest
 @testable import TVBoxMacCore
+
+/// 只在本机的小服务器：按路径（含参数）回固定内容
+final class LocalServer: @unchecked Sendable {
+    private let listener: NWListener
+    var port: UInt16 { listener.port?.rawValue ?? 0 }
+
+    init(pages: [String: String]) async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
+                let path = String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first ?? ""
+                let body = pages[String(path)]
+                let head = "HTTP/1.1 \(body == nil ? "404 Not Found" : "200 OK")\r\nContent-Length: \(body?.utf8.count ?? 0)\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data((head + (body ?? "")).utf8), contentContext: .finalMessage,
+                                isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: .global())
+        while port == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+    }
+
+    deinit { listener.cancel() }
+}
 
 final class DownloadTests: XCTestCase {
     func testMasterPicksHighestBandwidth() throws {
@@ -49,5 +76,26 @@ final class DownloadTests: XCTestCase {
         XCTAssertEqual(DownloadManager.fileExtension(for: link, head: ts), "ts")
         XCTAssertEqual(DownloadManager.fileExtension(for: link, head: Data("....ftypisom".utf8)), "mp4")
         XCTAssertEqual(DownloadManager.fileExtension(for: try XCTUnwrap(URL(string: "https://cdn.example/a.mkv")), head: Data()), "mkv")
+    }
+
+    /// 安卓代理给的播放列表：地址里没有 .m3u8，条目写的是模拟器内部地址。
+    /// 以前只存下几百字节的列表，还叫 .mp4
+    func testPlaylistBehindTheEmulatorIsDownloadedWithItsSegments() async throws {
+        let inner = "http://127.0.0.1:9979/proxy?do="
+        let server = try await LocalServer(pages: [
+            "/proxy/media/abc": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n\(inner)list\n",
+            "/proxy?mediaSessionID=abc&do=list": "#EXTM3U\n#EXTINF:4,\n\(inner)1\n#EXTINF:3,\n\(inner)2\n#EXT-X-ENDLIST\n",
+            "/proxy?mediaSessionID=abc&do=1": "one",
+            "/proxy?mediaSessionID=abc&do=2": "two"
+        ])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let result = try await DownloadManager(directory: directory).download(
+            mediaURL: XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)/proxy/media/abc")), headers: [:], title: "片")
+        XCTAssertTrue(result.isPlaylist)
+        let folder = directory.appendingPathComponent("片")
+        XCTAssertEqual(try? String(contentsOf: folder.appendingPathComponent("seg00000.ts"), encoding: .utf8), "one")
+        XCTAssertEqual(try? String(contentsOf: folder.appendingPathComponent("seg00001.ts"), encoding: .utf8), "two")
     }
 }

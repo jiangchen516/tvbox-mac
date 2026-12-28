@@ -210,4 +210,18 @@ extension CatVodTests {
             ?? Bundle.module.url(forResource: "catvod-browse", withExtension: "json")!
         return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
     }
+
+    /// 不同配置里 key 相同的源可能完全不是一个站：换一份配置后，不能沿用上一份记下的分类
+    func testCategoriesAreNotSharedBetweenSourcesWithTheSameKey() async throws {
+        let mock = MockHTTP()
+        for (host, name) in [("a.com", "NBA"), ("b.com", "电影")] {
+            mock.cases.append(.init(match: { $0.contains(host) }, status: 200,
+                                    body: #"{"class":[{"type_id":1,"type_name":"\#(name)"}]}"#))
+        }
+        let client = makeClient(mock)
+        let sports = try await client.categories(site: Site(key: "瓜子", name: "体育", api: "https://a.com/vod"))
+        let films = try await client.categories(site: Site(key: "瓜子", name: "影视", api: "https://b.com/vod"))
+        XCTAssertEqual(sports, ["NBA"])
+        XCTAssertEqual(films, ["电影"])
+    }
 }

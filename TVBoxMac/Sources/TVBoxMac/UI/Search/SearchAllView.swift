@@ -157,6 +157,7 @@ struct SearchAllView: View {
                 }
                 addNext()
                 for await outcome in tg {
+                    guard !Task.isCancelled else { return }   // 已改搜别的词，旧结果不能混进来
                     inFlight -= 1
                     if let failure = outcome.failure {
                         failures.append(SiteSearchFailure(site: outcome.site, reason: failure))
@@ -170,6 +171,7 @@ struct SearchAllView: View {
                     addNext()
                 }
             }
+            guard !Task.isCancelled else { return }
             running = false
         }
     }

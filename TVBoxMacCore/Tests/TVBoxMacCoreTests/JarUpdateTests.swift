@@ -30,17 +30,40 @@ private actor JarBridge: AndroidDexBridgeTransport {
     }
 }
 
+/// 模拟器里有的 jar 是打不开的空文件；报错照抄真实的
+private actor BrokenJarBridge: AndroidDexBridgeTransport {
+    private let isBroken: @Sendable (String) -> Bool
+    private(set) var calls: [String] = []
+
+    init(isBroken: @escaping @Sendable (String) -> Bool) { self.isBroken = isBroken }
+
+    func send(_ request: AndroidDexBridgeRequest) async throws -> AndroidDexBridgeResponse {
+        let jar = request.site.jar ?? ""
+        calls.append(jar)
+        if isBroken(jar) {
+            throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: #"""
+            Android Dex Bridge HTTP 500: {"ok":false,"error":"FileNotFoundException: \/data\/user\/0\/com.okvideomac.dexbridge\/cache\/jars\/8e71.jar: open failed: EACCES (Permission denied)"}
+            """#])
+        }
+        return AndroidDexBridgeResponse(id: request.id, ok: true, data: .object(["categories": .array([.string("电影")])]))
+    }
+}
+
+/// 只存在内存里：真的 UserDefaults 每跑一次测试都会在「资源库/Preferences」里留下一个空文件
+private final class MemoryDefaults: UserDefaults {
+    private var values: [String: Any] = [:]
+    override func dictionary(forKey name: String) -> [String: Any]? { values[name] as? [String: Any] }
+    override func set(_ value: Any?, forKey name: String) { values[name] = value }
+}
+
 final class JarUpdateTests: XCTestCase {
     private let url = "https://e.example/a.jar"
     private let a = String(repeating: "a", count: 32)
     private let b = String(repeating: "b", count: 32)
-    private let suite = "TVBoxMacTests.JarUpdate.\(UUID().uuidString)"
-    private var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
-
-    override func tearDown() { defaults.removePersistentDomain(forName: suite) }
+    private let defaults: UserDefaults = MemoryDefaults(suiteName: nil)!
 
     /// 新建一个 client 相当于重启 App：只有写进 defaults 的东西留得下来
-    private func launch(_ bridge: JarBridge) -> ManagedAndroidSpiderClient {
+    private func launch(_ bridge: any AndroidDexBridgeTransport) -> ManagedAndroidSpiderClient {
         ManagedAndroidSpiderClient(transport: bridge, defaults: defaults)
     }
 
@@ -122,5 +145,47 @@ final class JarUpdateTests: XCTestCase {
         let (jar, script) = await (client.allSites().first?.jar, spider.globalSpiderURL)
         XCTAssertEqual(jar, "https://e.example/jar/a.jar;md5;\(a)")
         XCTAssertEqual(script, "https://e.example/jar/a.jar")
+    }
+
+    /// 模拟器里的 jar 是空文件：换个地址重新下载一次，这一次请求就能成功；以后一直用新的
+    func testEmptyJarIsDownloadedAgain() async throws {
+        for jar in [url, "\(url);md5;\(a)"] {
+            let broken = jar == url ? url : "\(url)#\(a)"
+            defaults.set([url: broken], forKey: "tvboxmac.jarsInUse")   // 上次启动时下载的
+            let bridge = BrokenJarBridge { $0 == broken }
+            let first = try await launch(bridge).categories(site: site(jar))
+            XCTAssertEqual(first, ["电影"])
+            _ = try await launch(bridge).categories(site: site(jar))
+
+            let calls = await bridge.calls
+            XCTAssertEqual(calls.count, 3, "\(calls)")
+            XCTAssertEqual(calls.first, broken)
+            XCTAssertTrue(calls[1].hasPrefix(broken) && calls[1] != broken)
+            XCTAssertEqual(calls[2], calls[1])
+        }
+    }
+
+    /// 一份配置的源会同时失败，只重新下载一次
+    func testManySourcesShareOneNewDownload() async throws {
+        let jar = url, bridge = BrokenJarBridge { $0 == jar }, client = launch(bridge)
+        await withTaskGroup(of: Void.self) { group in
+            for n in 0..<8 {
+                group.addTask { _ = try? await client.categories(site: Site(key: "s\(n)", name: "源", api: "csp_S", type: 3, jar: jar)) }
+            }
+        }
+        let calls = await bridge.calls
+        XCTAssertEqual(calls.filter { $0 != jar }.count, 8)
+        XCTAssertEqual(Set(calls).count, 2)
+    }
+
+    /// 重新下载还是打不开：报错，不能没完没了地试
+    func testJarThatStaysBrokenFails() async throws {
+        let bridge = BrokenJarBridge { _ in true }
+        do {
+            _ = try await launch(bridge).categories(site: site(url))
+            XCTFail("应当报错")
+        } catch {}
+        let count = await bridge.calls.count
+        XCTAssertEqual(count, 2)
     }
 }

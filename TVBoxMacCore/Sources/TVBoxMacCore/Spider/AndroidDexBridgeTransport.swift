@@ -61,6 +61,16 @@ public enum AndroidDexBridgeTransportError: LocalizedError, Sendable {
     }
 }
 
+/// FNV-1a，每次运行结果都一样（Swift 自带的 hashValue 每次启动都会变）
+func stableHash(_ text: String) -> String {
+    var hash: UInt64 = 14_695_981_039_346_656_037
+    for byte in text.utf8 {
+        hash ^= UInt64(byte)
+        hash &*= 1_099_511_628_211
+    }
+    return String(format: "%016llx", hash)
+}
+
 struct BridgeInvokeRequest: Encodable {
     let configurationID: String
     let hosts: [String]
@@ -83,7 +93,7 @@ struct BridgeInvokeRequest: Encodable {
         // spider 实例按 jar 地址 + siteKey 缓存，与这个 ID 无关。
         configurationID = "tvboxmac"
         hosts = []
-        siteKey = request.site.key.isEmpty ? request.site.api : request.site.key
+        siteKey = (request.site.key.isEmpty ? request.site.api : request.site.key) + request.site.idSuffix
         api = request.site.api
         ext = request.site.ext.map { value in
             // 源会拿它直接拼网址，配置里前后多出的空格要去掉
@@ -155,14 +165,8 @@ struct BridgeInvokeRequest: Encodable {
 
     private static func scope(for site: Site) -> String {
         let ext = site.ext.map { String(describing: $0) } ?? "-"
-        let raw = "\(site.jar ?? "-")|\(site.api)|\(ext)"
-        // Stable FNV-1a hash；不把完整 URL/ext 放进 Bridge ID，避免超长或特殊字符。
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        for byte in raw.utf8 {
-            hash ^= UInt64(byte)
-            hash &*= 1_099_511_628_211
-        }
-        return String(format: "%016llx", hash)
+        // 不把完整 URL/ext 放进 Bridge ID，避免超长或特殊字符。
+        return stableHash("\(site.jar ?? "-")|\(site.api)|\(ext)")
     }
 }
 

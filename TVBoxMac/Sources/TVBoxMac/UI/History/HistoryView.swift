@@ -49,7 +49,7 @@ struct HistoryView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(records) { record in
                             HistoryRow(record: record,
-                                       siteName: appState.enabledSites.first(where: { $0.id == record.site })?.name,
+                                       siteName: appState.enabledSites.site(withID: record.site)?.name,
                                        onNeedImage: { hydrateImage(for: record) },
                                        onShowInfo: { showInfo(record) },
                                        onPlay: { openRecord(record) },
@@ -88,7 +88,7 @@ struct HistoryView: View {
 
     private func hydrateImage(for record: HistoryRecord) {
         guard record.vodPic == nil,
-              let site = appState.enabledSites.first(where: { $0.id == record.site }) else { return }
+              let site = appState.enabledSites.site(withID: record.site) else { return }
         Task {
             let id = record.vodIdString ?? String(record.vodId)
             guard let vod = try? await appState.client.detail(site: site, vodId: id),
@@ -102,7 +102,7 @@ struct HistoryView: View {
     }
 
     private func showInfo(_ record: HistoryRecord) {
-        guard let site = appState.enabledSites.first(where: { $0.id == record.site }) else {
+        guard let site = appState.enabledSites.site(withID: record.site) else {
             errorMessage = "原站点已被禁用或已从配置中移除"
             return
         }
@@ -116,7 +116,7 @@ struct HistoryView: View {
     }
 
     private func openRecord(_ record: HistoryRecord) {
-        guard let site = appState.enabledSites.first(where: { $0.id == record.site }) else {
+        guard let site = appState.enabledSites.site(withID: record.site) else {
             errorMessage = "原站点已被禁用或已从配置中移除"
             return
         }

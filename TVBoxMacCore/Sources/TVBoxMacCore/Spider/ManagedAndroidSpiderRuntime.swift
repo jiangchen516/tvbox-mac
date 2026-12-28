@@ -78,6 +78,11 @@ public actor ManagedAndroidSpiderRuntime: AndroidDexBridgeTransport {
         }
     }
 
+    public func isCutOff() async -> Bool {
+        guard (try? await prepare()) != nil else { return false }   // 正在启动时当然连不上，等它启动完再看
+        return await networkCheck.emulatorIsCutOff()
+    }
+
     /// 重启模拟器与 Bridge（Android 内部 DNS 失效时唯一可靠的恢复方式）。
     public func restart() async throws {
         await stop()

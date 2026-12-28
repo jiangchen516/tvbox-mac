@@ -91,7 +91,7 @@ struct FavoritesView: View {
     }
 
     private func site(of favorite: Favorite) -> Site? {
-        appState.enabledSites.first { $0.id == favorite.site }
+        appState.enabledSites.site(withID: favorite.site)
     }
 
     private func open(_ favorite: Favorite) {

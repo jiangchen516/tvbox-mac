@@ -124,4 +124,47 @@ final class ConfigLoaderTests: XCTestCase {
         XCTAssertFalse(gone)
         XCTAssertEqual(entries.map(\.loaded.name), ["乙"])
     }
+
+    /// 两份启用的配置里有同名（key 相同）的源时要分得开；先启用的那份保持原样，已有的历史和收藏才对得上
+    func testSourcesWithTheSameKeyAreKeptApart() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigStore(directory: directory)
+        func loaded(_ name: String, enabled: Bool) -> LoadedConfig {
+            LoadedConfig(name: name, url: "https://e.example/\(name)", config: TVBoxConfig(sites: [
+                Site(key: "豆瓣", name: "豆瓣-\(name)", api: "csp_A", ext: .string(name)),
+                Site(key: "只有\(name)", name: name, api: "csp_B")
+            ]), enabled: enabled)
+        }
+        func sites() async -> [Site] {
+            ConfigStore.separatingDuplicates(await store.load()).map(\.loaded).filter(\.enabled).flatMap(\.config.sites)
+        }
+        // 甲在列表里排前面，但乙先启用
+        try await store.add(loaded("甲", enabled: false))
+        try await store.add(loaded("乙", enabled: true))
+        let alone = await sites()
+        XCTAssertEqual(alone.map(\.id), ["豆瓣", "只有乙"])
+        try await store.setEnabled(id: loaded("甲", enabled: true).id, enabled: true)
+
+        let both = await sites()
+        XCTAssertEqual(Set(both.map(\.id)).count, 4)
+        XCTAssertEqual(both.first { $0.name == "豆瓣-乙" }?.id, "豆瓣")
+        XCTAssertTrue(both.contains { $0.id == "只有甲" })
+        let later = try XCTUnwrap(both.first { $0.name == "豆瓣-甲" })
+        XCTAssertEqual(both.site(withID: later.id)?.name, "豆瓣-甲")
+        XCTAssertEqual(both.site(withID: "豆瓣")?.name, "豆瓣-乙")
+
+        // Bridge 按 siteKey 复用实例，两份配置用同一个 jar 时也不能混
+        func siteKey(_ site: Site) -> String {
+            BridgeInvokeRequest(request: AndroidDexBridgeRequest(operation: "categories", site: site)).siteKey
+        }
+        XCTAssertNotEqual(siteKey(later), "豆瓣")
+
+        // 停用乙以后，甲恢复原名；之前按带后缀的名字记下的历史仍然找得到
+        try await store.setEnabled(id: loaded("乙", enabled: true).id, enabled: false)
+        let rest = await sites()
+        XCTAssertEqual(rest.map(\.id), ["豆瓣", "只有甲"])
+        XCTAssertEqual(rest.site(withID: later.id)?.name, "豆瓣-甲")
+        XCTAssertNil(rest.site(withID: "只有乙"))
+    }
 }

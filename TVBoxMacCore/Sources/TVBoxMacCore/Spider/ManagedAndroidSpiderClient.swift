@@ -22,14 +22,13 @@ public enum ManagedAndroidSpiderError: LocalizedError, Sendable {
 public actor ManagedAndroidSpiderClient: VodFetching {
     private let transport: any AndroidDexBridgeTransport
     private var globalSpiderURL: String?
-    private var categoryIDs: [String: [String: String]] = [:]
-    private var categoryNames: [String: [String]] = [:]
-    // 模拟器内部 DNS/网络失效时，所有 jar 源会同时返回空响应。
-    // 连续识别到网络类错误后自动重启一次运行时（10 分钟冷却）。
-    private var networkFailureStreak = 0
-    private var lastNetworkFailureAt = Date.distantPast
+    // 按完整定义记，不能只按 id：换一份配置后，同名的源可能完全是另一个站
+    private var categoryIDs: [Site: [String: String]] = [:]
+    private var categoryNames: [Site: [String]] = [:]
+    // 模拟器断网时的自动重启，见 restartedAfterLosingInternet
+    private var networkCheck: Task<Bool, Never>?
+    private var lastNetworkCheckAt = Date.distantPast
     private var lastRuntimeRestartAt = Date.distantPast
-    private var runtimeRestartPending = false
     // Bridge 返回的播放地址指向安卓侧 loopback（guest:9978 的 FongMi 兼容代理）；
     // 宿主机通过 adb 端口转发（host 19978 → guest 9978）访问，需改写端口
     private let guestProxyPort: Int
@@ -65,20 +64,20 @@ public actor ManagedAndroidSpiderClient: VodFetching {
     }
 
     public func categories(site: Site) async throws -> [String] {
-        if let names = categoryNames[site.id] {
+        if let names = categoryNames[site] {
             return names
         }
         let data = try await call(operation: "categories", site: site)
         let response = try decodeCategoryResponse(from: data)
-        categoryIDs[site.id] = response.ids
-        categoryNames[site.id] = response.names
+        categoryIDs[site] = response.ids
+        categoryNames[site] = response.names
         return response.names
     }
 
     public func browse(site: Site, category: String?, page: Int) async throws -> VodPage {
                 _ = try await categories(site: site)
                 let displayCategory = category ?? ""
-                let resolvedCategory = categoryIDs[site.id]?[displayCategory] ?? displayCategory
+                let resolvedCategory = categoryIDs[site]?[displayCategory] ?? displayCategory
                 do {
                     let result = try await browse(site: site, categoryValue: resolvedCategory, page: page, filter: false)
                     if result.list.isEmpty {
@@ -149,28 +148,43 @@ public actor ManagedAndroidSpiderClient: VodFetching {
         return false
     }
 
-    /// 模拟器网络/DNS 失效类错误特征（noteNetworkFailure 与 friendlyBridgeError 共用）
+    /// 网络/DNS 失效类错误特征
     private static let networkFailureSignatures = [
         "UnknownHostException", "EAI_NODATA", "Unable to resolve host",
         "End of input at character 0", "Network is unreachable",
         "Connection refused", "connect timed out", "SocketTimeout"
     ]
 
-    /// 判断是否为“模拟器网络/DNS 失效”类错误；连续 3 次触发一次自动重启。
-    private func noteNetworkFailure(_ message: String) {
-        guard Self.networkFailureSignatures.contains(where: { message.localizedCaseInsensitiveContains($0) }) else { return }
+    /// 源报错或没给内容，可能是源的问题，也可能是模拟器断网了。光看应答分不清：断网时多数源只返回空列表；
+    /// 而源的服务器回空内容时，jar 报的错又和断网时一模一样。所以让模拟器自己上网试试（最多每分钟一次），
+    /// 确实上不了网才重启（10 分钟内不重复）。
+    /// - Returns: 断过网，已经重启好了，值得再问一次
+    private func restartedAfterLosingInternet() async -> Bool {
+        // 别的请求已经在查：一起等，不然自检和重启期间搜索的源全都白问了
+        if let networkCheck { return await networkCheck.value }
         let now = Date()
-        if now.timeIntervalSince(lastNetworkFailureAt) < 120 {
-            networkFailureStreak += 1
-        } else {
-            networkFailureStreak = 1
+        guard now.timeIntervalSince(lastNetworkCheckAt) > 60,
+              now.timeIntervalSince(lastRuntimeRestartAt) > 600 else { return false }
+        lastNetworkCheckAt = now
+        // 单独的任务：这次请求中途被取消（换页面、搜索限时）也要查完
+        let check = Task { await restartIfCutOff() }
+        networkCheck = check
+        defer { networkCheck = nil }
+        return await check.value
+    }
+
+    private func restartIfCutOff() async -> Bool {
+        guard await transport.isCutOff() else { return false }
+        lastRuntimeRestartAt = Date()
+        PlayerLog.append("♻️ 模拟器上不了网，自动重启 Android 运行时…")
+        do {
+            try await transport.restart()
+            PlayerLog.append("♻️ Android 运行时已重启（DNS/网络恢复）")
+            return true
+        } catch {
+            PlayerLog.append("♻️ Android 运行时重启失败: \(error.localizedDescription)")
+            return false
         }
-        lastNetworkFailureAt = now
-        guard networkFailureStreak >= 3,
-              now.timeIntervalSince(lastRuntimeRestartAt) > 600 else { return }
-        networkFailureStreak = 0
-        runtimeRestartPending = true
-        PlayerLog.append("⚠️ 连续 3 次模拟器网络类失败，下一次请求前将重启运行时")
     }
 
     /// Bridge 错误原文常是 Java 异常栈或类缺失文本，直接展示给用户是噪声。
@@ -195,8 +209,8 @@ public actor ManagedAndroidSpiderClient: VodFetching {
 
     private func resetSpider(site: Site) async {
         _ = try? await call(operation: "destroy", site: site)
-        categoryIDs[site.id] = nil
-        categoryNames[site.id] = nil
+        categoryIDs[site] = nil
+        categoryNames[site] = nil
     }
 
     public func detail(site: Site, vodId: String) async throws -> Vod {
@@ -427,7 +441,7 @@ public actor ManagedAndroidSpiderClient: VodFetching {
         let md5 = parts.dropFirst().joined().trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard md5.count == 32, md5.allSatisfy(\.isHexDigit) else { return inUse ?? url }
         let wanted = "\(url)#\(md5)"
-        guard inUse != wanted else { return wanted }
+        if let inUse, inUse.hasPrefix(wanted) { return inUse }   // 重新下载过的后面还有别的字样
         let check = jarChecks[wanted] ?? Task { await switchJar(url, to: wanted, md5: md5) }
         jarChecks[wanted] = check
         // 只在第一次用这个 jar 时等结果；否则先用手头的，不耽误用户
@@ -457,22 +471,43 @@ public actor ManagedAndroidSpiderClient: VodFetching {
         PlayerLog.append("📦 jar 已换成配置里的版本（校验值 \(md5.prefix(8))…）")
     }
 
+    /// 模拟器里的 jar 成了打不开的空文件（下载后没来得及写进磁盘，模拟器就停了），Bridge 自己不会重新下载，
+    /// 这份配置的源会一直全部失败。换一个地址就是另一个缓存文件，会重新下载。
+    /// - Returns: 是这种错误，值得再试一次
+    private func replaceEmptyJar(_ address: String?, failure: String) -> Bool {
+        guard let address, failure.contains(".jar: open failed: EACCES") else { return false }
+        let parts = address.components(separatedBy: "#"), url = parts[0]
+        if (jarsInUse[url] ?? url) == address {   // 几个源会同时失败，换过一次就够了
+            let md5 = parts.count > 1 ? String(parts[1].prefix(32)) : ""
+            let mark = md5.count == 32 && md5.allSatisfy(\.isHexDigit) ? md5 + "-" : ""
+            jarsInUse[url] = "\(url)#\(mark)\(Int(Date().timeIntervalSince1970))"
+            PlayerLog.append("📦 模拟器里的 jar 是空文件，重新下载")
+        }
+        return true
+    }
+
     private func call(
         operation: String,
         site: Site,
         arguments: [String: JSONValue] = [:]
     ) async throws -> Data {
-        if runtimeRestartPending {
-            runtimeRestartPending = false
-            lastRuntimeRestartAt = Date()
-            PlayerLog.append("♻️ 检测到模拟器网络持续异常，自动重启 Android 运行时…")
-            do {
-                try await transport.restart()
-                PlayerLog.append("♻️ Android 运行时已重启（DNS/网络恢复）")
-            } catch {
-                PlayerLog.append("♻️ Android 运行时重启失败: \(error.localizedDescription)")
-            }
+        do {
+            let data = try await ask(operation: operation, site: site, arguments: arguments)
+            let isEmpty = data.range(of: Data(#""list":[]"#.utf8)) != nil
+            guard isEmpty, await restartedAfterLosingInternet() else { return data }
+        } catch {
+            // 被取消的也算：断网时有的请求一直没有应答，等到搜索限时才被取消
+            guard await restartedAfterLosingInternet() else { throw error }
         }
+        return try await ask(operation: operation, site: site, arguments: arguments)
+    }
+
+    private func ask(
+        operation: String,
+        site: Site,
+        arguments: [String: JSONValue],
+        canReplaceJar: Bool = true
+    ) async throws -> Data {
         var resolvedSite = site
         if resolvedSite.jar == nil || resolvedSite.jar?.isEmpty == true {
             // site.spider 是 TVBox 配置允许的站点级实现，优先于配置级全局 jar。
@@ -505,14 +540,14 @@ public actor ManagedAndroidSpiderClient: VodFetching {
                 throw CancellationError()
             }
             PlayerLog.append("Bridge← \(operation) 传输失败: \(error.localizedDescription)")
-            // noteNetworkFailure 必须拿原文识别 DNS/网络特征；抛给 UI 的才是包装后的
-            noteNetworkFailure(error.localizedDescription)
+            if canReplaceJar, replaceEmptyJar(resolvedSite.jar, failure: error.localizedDescription) {
+                return try await ask(operation: operation, site: site, arguments: arguments, canReplaceJar: false)
+            }
             throw ManagedAndroidSpiderError.bridge(Self.friendlyBridgeError(error.localizedDescription))
         }
         guard response.ok else {
             let message = response.error ?? "未知错误"
             PlayerLog.append("Bridge← \(operation) ok=false error=\(message)")
-            noteNetworkFailure(message)
             throw ManagedAndroidSpiderError.bridge(Self.friendlyBridgeError(message))
         }
         guard let value = response.data else {

@@ -14,7 +14,7 @@ public actor CatVodClient {
     public var globalHeader: [String: String] = [:]
     public var defaultUA: String = HTTPDefaults.defaultUA
     // 分类缓存（按 site.id）：API 的 ac=list/class → (分类名列表, 分类名→type_id 映射)
-    private var categoryCache: [String: ([String], [String: Int])] = [:]
+    private var categoryCache: [Site: ([String], [String: Int])] = [:]   // 按完整定义记：换配置后同名的源可能是另一个站
 
     public init(http: HTTPFetching = HttpClient(),
                 parseEngine: ParseRuleEngine? = nil,
@@ -83,7 +83,7 @@ public actor CatVodClient {
 
     // MARK: - VodFetching
     public func categories(site: Site) async throws -> [String] {
-        if let (names, _) = categoryCache[site.id] { return names }
+        if let (names, _) = categoryCache[site] { return names }
         // CatVod 的 t= 参数要 type_id 而非分类名：优先从 API 的 ac=list → class 建映射
         let url = buildApiUrl(site.api, query: "ac=list")
         if let u = URL(string: url) {
@@ -105,7 +105,7 @@ public actor CatVodClient {
                         map[name] = id
                     }
                     if !names.isEmpty {
-                        categoryCache[site.id] = (names, map)
+                        categoryCache[site] = (names, map)
                         return names
                     }
                 }
@@ -119,7 +119,7 @@ public actor CatVodClient {
         var query = "ac=detail"
         if let c = category?.trimmingCharacters(in: .whitespaces), !c.isEmpty {
             // 分类名 → type_id（实测 t=分类名 返回 0 条，t=type_id 正常）
-            let t = categoryCache[site.id]?.1[c].map(String.init) ?? c
+            let t = categoryCache[site]?.1[c].map(String.init) ?? c
             query += "&t=\(t.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? t)"
         }
         query += "&pg=\(page)"
