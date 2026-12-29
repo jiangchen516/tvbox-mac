@@ -1,4 +1,5 @@
 // PlayerControllerTests.swift — 播放器状态复位与失败上报（离线）
+import AVFoundation
 import XCTest
 @testable import TVBoxMacCore
 
@@ -43,6 +44,18 @@ final class PlayerControllerTests: XCTestCase {
         controller.play(url: file, renew: { file })
         for _ in 0..<100 where controller.error == nil { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertNotNil(controller.error)
+        controller.stop()
+    }
+
+    /// 放完才接下一集；直播等别的播放器放完也会发同样的通知，不能算
+    func testOnlyTheEndOfItsOwnVideoCounts() throws {
+        let controller = PlayerController()
+        controller.play(url: URL(fileURLWithPath: "/nonexistent.mp4"))
+        let other = AVPlayerItem(url: URL(fileURLWithPath: "/other.mp4"))
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: other)
+        XCTAssertEqual(controller.finishCount, 0)
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: try XCTUnwrap(controller.player.currentItem))
+        XCTAssertEqual(controller.finishCount, 1)
         controller.stop()
     }
 }

@@ -19,7 +19,9 @@ OUT="$WORK/bin"
 SDK="$HOME/Library/Android/sdk"
 APK="$PWD/.build/AndroidDexBridge-release.apk"
 SUPPORT="$HOME/Library/Application Support/TVBoxMac"
-AVD_SOURCE="$SUPPORT/managed-android-runtime/avd/TVBoxMac_Runtime.avd"
+AVD=TVBoxMac_Light   # 和 App 一样：有精简版就用精简版，没有才用以前的完整版
+[ -d "$SUPPORT/managed-android-runtime/avd/$AVD.avd" ] || AVD=TVBoxMac_Runtime
+AVD_SOURCE="$SUPPORT/managed-android-runtime/avd/$AVD.avd"
 DATA="$WORK/home/Library/Application Support/TVBoxMac"
 
 [ -x "$SDK/emulator/emulator" ] && [ -d "$AVD_SOURCE" ] && [ -f "$APK" ] \
@@ -31,15 +33,15 @@ emulator_pid() { pgrep -f "^$SDK/emulator/qemu.* -port $1( |\$)" | head -1 || tr
 [ -z "$(emulator_pid 5560)" ] || fail "另一次重放还在运行"
 
 # 1. 独立的模拟器：复制 App 的那一份（APFS 克隆，不占额外空间），只有第一次需要
-mkdir -p "$OUT" "$DATA" "$WORK/avd/TVBoxMac_Runtime.avd"
-if [ ! -f "$WORK/avd/TVBoxMac_Runtime.ini" ]; then
+mkdir -p "$OUT" "$DATA" "$WORK/avd/$AVD.avd"
+if [ ! -f "$WORK/avd/$AVD.ini" ]; then
   [ -z "$(emulator_pid 5556)" ] || fail "第一次运行要复制模拟器，请先退出 TVBoxMac 再试（以后不用退出）"
   echo "▶ 复制一份独立的模拟器…"
   for f in "$AVD_SOURCE"/*; do
-    case "$f" in *.lock) ;; *) cp -cR "$f" "$WORK/avd/TVBoxMac_Runtime.avd/" ;; esac
+    case "$f" in *.lock|*/saved-state.txt) ;; *) cp -cR "$f" "$WORK/avd/$AVD.avd/" ;; esac
   done
-  printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$WORK/avd/TVBoxMac_Runtime.avd" \
-    > "$WORK/avd/TVBoxMac_Runtime.ini"
+  printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android\n' "$WORK/avd/$AVD.avd" \
+    > "$WORK/avd/$AVD.ini"
 fi
 
 # 2. 独立的数据：只带上配置

@@ -20,7 +20,7 @@ struct PlayerView: View {
     var currentIndex: Int = 0
     var onSwitchEpisode: ((Episode) -> Void)?
 
-    @StateObject private var controller = PlayerController()
+    @StateObject private var controller: PlayerController
     @State private var resolving: Bool = true
     @State private var playUrl: URL?
     @State private var resolveError: String?
@@ -39,8 +39,11 @@ struct PlayerView: View {
     @State private var dblClickMonitor: Any?
     // 单击播放/暂停需要等双击判定窗口（0.28s），期间不能立刻切换
     @State private var singleClickWork: DispatchWorkItem?
-    // 正在自动换线路的说明（换好后播放器会重建）
-    @State private var lastLineFailure: String?
+    // 正在检查其他线路的说明（换好后播放器会重建）
+    @State private var lineNotice: String?
+    @State private var lineWatch: Task<Void, Never>?
+    @State private var lineSearch = LineSearch<LoadedLine>(discard: { $0.player.stop() })
+    @State private var resolveTask: Task<Void, Never>?
     // 方向键监听：左右跳转、上下吞掉（原来会误触发暂停）
     @State private var keyMonitor: Any?
     // 外挂 SRT 字幕：解析成 cue 后按播放时间叠加显示（AVPlayer 不原生支持外挂字幕）
@@ -56,6 +59,19 @@ struct PlayerView: View {
     // 只在真正起播后写观看历史：解析成功但随后失败/换线的线路不记入历史
     @State private var shouldRecordHistory = false
     @State private var historyRecorded = false
+
+    /// - Parameter loaded: 自动换线路时，已经加载好这条线路的播放器
+    init(site: Site, vod: Vod, episode: Episode, onClose: (() -> Void)? = nil, episodes: [Episode] = [],
+         currentIndex: Int = 0, onSwitchEpisode: ((Episode) -> Void)? = nil, loaded: PlayerController? = nil) {
+        self.site = site
+        self.vod = vod
+        self.episode = episode
+        self.onClose = onClose
+        self.episodes = episodes
+        self.currentIndex = currentIndex
+        self.onSwitchEpisode = onSwitchEpisode
+        _controller = StateObject(wrappedValue: loaded ?? PlayerController())
+    }
 
     var body: some View {
         // 控制条在画面下方折叠显隐：显示时画面略缩，隐藏时画面占满——
@@ -86,13 +102,13 @@ struct PlayerView: View {
                             .onTapGesture { downloadStatus = nil }
                     }
                 }
-            // 同一时间只有一条提示：播不了（红色，带重试），或者正在换线路（橙色）
+            // 同一时间只有一条提示：播不了（红色，带重试），或者正在检查其他线路（橙色）
             if let failure {
                 errorArea(failure)
-            } else if let msg = lastLineFailure, !controller.isPlaying {
+            } else if let lineNotice {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                    Text(msg).lineLimit(2)
+                    Text(lineNotice).lineLimit(2)
                 }
                 .font(.caption)
                 .foregroundStyle(.orange)
@@ -106,6 +122,7 @@ struct PlayerView: View {
             }
         }
         .background(.black)
+        .environment(\.colorScheme, .dark)   // 底色总是黑的：浅色模式的按钮是黑字，看不见
         .onHover { hovering in
             if hovering {
                 showControls()
@@ -117,9 +134,13 @@ struct PlayerView: View {
             if case .active = phase { showControls() }   // 鼠标移动刷新显示计时
         }
         .background(WindowAccessor { window in
+            guard hostingWindow !== window else { return }   // 界面每次刷新都会来一次
             hostingWindow = window
             // 明确标为主全屏窗口，macOS 才会为它建立独立的全屏 Space。
             window?.collectionBehavior.insert(.fullScreenPrimary)
+            // 换集会重建播放器，窗口还是原来那个：全屏时收不到「进入全屏」，置顶要重新设
+            isFullscreen = window?.styleMask.contains(.fullScreen) == true
+            window?.level = isAlwaysOnTop ? .floating : .normal
         })
         .alert("字幕", isPresented: Binding(
             get: { subtitleError != nil },
@@ -219,6 +240,7 @@ struct PlayerView: View {
         }
         .onAppear {
             controller.setPositionKey(positionKey(vod.sameEpisodeOnFirstLine(episode)), old: positionKey(episode))
+            if hostingWindow == nil { restoreSettings() }   // 进出全屏也会再来一次，那时不能把音量改回去
             if isRestoringAfterWake {
                 PlayerLog.append("▶ 唤醒恢复进行中，跳过 onAppear 自动起播")
             } else {
@@ -241,7 +263,7 @@ struct PlayerView: View {
         .onChange(of: controller.isPlaying) { playing in
             if playing {
                 keepPausedAfterRecovery = false
-                lastLineFailure = nil
+                showControls()   // 自动换集时鼠标不动，控制条也要在 3 秒后收起
             }
         }
         .onChange(of: controller.currentTime) { t in
@@ -249,6 +271,15 @@ struct PlayerView: View {
             guard shouldRecordHistory, !historyRecorded, t > 1 else { return }
             historyRecorded = true
             recordHistoryNow()
+        }
+        .onChange(of: controller.currentTime) { _ in
+            guard hasVideo else { return }
+            // 有画面了，不用再找别的线路。也可能是按超时处理过的慢线路，后来还是放出来了
+            if lineWatch != nil { stopLineSearch() }
+            if resolveError != nil { resolveError = nil }
+            if playerSession.payload?.failedGroups.contains(episode.group) == true {
+                playerSession.payload?.failedGroups.removeAll { $0 == episode.group }
+            }
         }
         .onChange(of: controller.currentTime) { t in
             guard !subtitleCues.isEmpty else { return }
@@ -260,17 +291,23 @@ struct PlayerView: View {
             guard let err, !resolving, !keepPausedAfterRecovery else { return }
             Task { await tryNextLine(after: err) }
         }
+        .onChange(of: controller.finishCount) { _ in playFollowingEpisode() }
         .onDisappear {
             controlsIdleTask?.cancel()
-            controller.stop()
-            hostingWindow?.level = .normal
-            isAlwaysOnTop = false
+            stopEverything()
         }
         .onReceive(NotificationCenter.default.publisher(for: .stopPlayerPlayback)) { _ in
             // 播放窗口被 X 关闭（willClose）→ 立即停掉 AVPlayer（否则后台继续出声）
-            controller.stop()
+            stopEverything()
             if isFullscreen { exitFullscreen() }   // 全屏中关窗，恢复菜单栏/Dock
         }
+    }
+
+    /// 还在解析地址、检查线路的也要停，否则有了结果会在后台播起来
+    private func stopEverything() {
+        resolveTask?.cancel()
+        stopLineSearch()
+        controller.stop()
     }
 
     private func showControls() {
@@ -421,8 +458,8 @@ struct PlayerView: View {
 
             if episodes.count > 1 {
                 Button {
-                    guard currentIndex > 0, let onSwitchEpisode else { return }
-                    onSwitchEpisode(episodes[currentIndex - 1])
+                    guard currentIndex > 0 else { return }
+                    switchEpisode(episodes[currentIndex - 1])
                 } label: {
                     Label("上一集", systemImage: "backward.end.fill")
                 }
@@ -483,8 +520,8 @@ struct PlayerView: View {
 
             if episodes.count > 1 {
                 Button {
-                    guard currentIndex < episodes.count - 1, let onSwitchEpisode else { return }
-                    onSwitchEpisode(episodes[currentIndex + 1])
+                    guard currentIndex < episodes.count - 1 else { return }
+                    switchEpisode(episodes[currentIndex + 1])
                 } label: {
                     Label("下一集", systemImage: "forward.end.fill")
                 }
@@ -525,9 +562,39 @@ struct PlayerView: View {
         .padding(.vertical, 8)
         .background(.black.opacity(0.5))
         .onAppear { controller.startAutoSave() }
-        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { _ in
-            controller.isPlaying = false
-        }
+    }
+
+    // MARK: - 换集
+
+    /// 放完自动接下一集。不到半分钟的多半是「请换线路」之类的提示短片，不能一路跳到最后一集
+    private func playFollowingEpisode() {
+        guard controller.duration > 30, let next = Episode.following(currentIndex, in: episodes) else { return }
+        PlayerLog.append("⏭ 放完，自动播放下一集 \(next.title)")
+        switchEpisode(next)
+    }
+
+    private func switchEpisode(_ next: Episode) {
+        keepSettings()
+        playerSession.payload?.failedGroups = []   // 这一集播不了的线路，下一集不一定
+        onSwitchEpisode?(next)
+    }
+
+    /// 换集、换线路会重建播放器：音量、倍速、置顶先记下来，新的播放器再用上
+    private func keepSettings() {
+        guard var payload = playerSession.payload else { return }
+        payload.volume = controller.player.volume
+        payload.isMuted = controller.player.isMuted
+        payload.rate = controller.rate
+        payload.alwaysOnTop = isAlwaysOnTop
+        playerSession.payload = payload
+    }
+
+    private func restoreSettings() {
+        guard let payload = playerSession.payload else { return }
+        controller.player.volume = payload.volume
+        controller.player.isMuted = payload.isMuted
+        controller.rate = payload.rate   // 起播时生效
+        isAlwaysOnTop = payload.alwaysOnTop
     }
 
     // MARK: - 下载
@@ -629,6 +696,7 @@ struct PlayerView: View {
     /// 换线路后从同一个位置接着看。两条线路认得出是同一集时位置本来就共用；都认得出、却不是同一集
     /// （那条线路还没更新到这一集）就不能接过去
     private func keepPosition(for next: Episode) {
+        keepSettings()
         controller.savePosition()
         let current = vod.sameEpisodeOnFirstLine(episode), next = vod.sameEpisodeOnFirstLine(next)
         if current.group != next.group { controller.handOverPosition(to: positionKey(next)) }
@@ -683,7 +751,6 @@ struct PlayerView: View {
         let position = controller.currentTime
         playerSession.payload?.failedGroups = []
         controller.error = nil
-        lastLineFailure = nil
         playUrl = nil   // 否则 startResolve 会当成已在播放而跳过
         startResolve(resumeAt: position > 1 ? position : nil, recordHistory: position <= 1)
     }
@@ -706,27 +773,28 @@ struct PlayerView: View {
         resolving = true
         resolveError = nil
         playUrl = nil
+        stopLineSearch()
+        resolveTask?.cancel()
+        let loaded = playerSession.loadedLine
+        playerSession.loadedLine = nil
+        if let loaded, loaded.player === controller {   // 自动换过来的，已经加载好了
+            PlayerLog.append("▶ 线路[\(episode.group)]已经加载好，直接播放")
+            resolving = false
+            controller.startLoaded()
+            playbackStarted(at: loaded.url, from: loaded.resolution)
+            return
+        }
         PlayerLog.append("▶ 开始解析：\(site.name) \(vod.vod_name) [\(episode.group)] \(episode.title)")
-        Task {
+        if autoPlay { watchForDeadLine() }
+        resolveTask = Task {
             defer {
-                resolving = false
+                if !Task.isCancelled { resolving = false }
                 if resumeAt != nil { isRestoringAfterWake = false }
             }
             do {
-                var headers = HeaderParser.parse(site.header)
                 let resolution = try await appState.client.resolvePlay(site: site, vod: vod, episode: episode)
-                let resolved = resolution.url
-                headers.merge(resolution.headers) { _, required in required }   // 源对这一集的要求优先于站点级
+                let resolved = resolution.url, headers = Self.headers(for: resolution, site: site)
                 PlayerLog.append("✔ 解析完成 → \(resolved.prefix(150))")
-                // B 站 CDN 要求浏览器 UA + Referer，否则 403
-                if let host = URL(string: resolved)?.host?.lowercased(),
-                   host.contains("bilivideo") || host.contains("bilibili") {
-                    headers["User-Agent"] = ManagedAndroidSpiderClient.bilibiliUserAgent
-                    headers["Referer"] = "https://www.bilibili.com/"
-                    let sessdata = (UserDefaults.standard.string(forKey: "tvboxmac.bilibiliSESSDATA") ?? "")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !sessdata.isEmpty { headers["Cookie"] = "SESSDATA=\(sessdata)" }
-                }
                 guard let url = URL(string: resolved) else {
                     resolveError = "播放地址无效: \(resolved)"
                     return
@@ -735,23 +803,16 @@ struct PlayerView: View {
                 // “代理把一条上游直链当播放列表返回”的情况在这里立即判定，
                 // 不用等 AVPlayer 的 12 秒兜底。
                 let playable = try await appState.streamPreflight.prepare(url, headers: headers, original: resolution.original)
+                try Task.checkCancellation()
                 PlayerLog.append("✔ 播放预检通过（\(playable == url ? "代理播放列表" : "上游直链")）")
                 controller.play(url: playable, headers: headers, resumeAt: resumeAt,
                                 autoPlay: autoPlay, retryWhilePaused: retryWhilePaused,
-                                renew: { [client = appState.client, preflight = appState.streamPreflight, site, vod, episode, headers] in
-                    let fresh = try await client.resolvePlay(site: site, vod: vod, episode: episode)
-                    guard let url = URL(string: fresh.url) else { throw URLError(.badURL) }
-                    return try await preflight.prepare(url, headers: headers, original: fresh.original)
+                                renew: { [client = appState.client, preflight = appState.streamPreflight, site, vod, episode] in
+                    try await Self.address(of: episode, site: site, vod: vod, client: client, preflight: preflight).url
                 })
-                playUrl = playable
-                playHeaders = headers
-                // 源内置字幕：自动加载（失败只记日志，不打扰播放）
-                subtitleHeaders = headers
-                sourceSubtitleURL = resolution.subtitle.flatMap { URL(string: $0) }
-                if let sub = sourceSubtitleURL {
-                    Task { await loadSourceSubtitle(sub, headers: headers, silent: true) }
-                }
+                playbackStarted(at: playable, from: resolution)
             } catch {
+                guard !Task.isCancelled else { return }
                 PlayerLog.append("❌ 解析失败: \(error.localizedDescription)")
                 // 播放中自动重连可换线路；唤醒后的暂停恢复必须等用户确认，不自动播放其他线路。
                 if autoPlay {
@@ -761,6 +822,43 @@ struct PlayerView: View {
                 }
             }
         }
+    }
+
+    private func playbackStarted(at url: URL, from resolution: PlayResolution) {
+        playUrl = url
+        playHeaders = Self.headers(for: resolution, site: site)
+        // 源内置字幕：自动加载（失败只记日志，不打扰播放）
+        subtitleHeaders = playHeaders
+        sourceSubtitleURL = resolution.subtitle.flatMap { URL(string: $0) }
+        if let sub = sourceSubtitleURL {
+            Task { await loadSourceSubtitle(sub, headers: playHeaders, silent: true) }
+        }
+    }
+
+    /// 解析一集，得到能直接交给播放器的地址
+    nonisolated private static func address(
+        of episode: Episode, site: Site, vod: Vod, client: TVBoxClient, preflight: StreamPreflight
+    ) async throws -> (url: URL, headers: [String: String], resolution: PlayResolution) {
+        let resolution = try await client.resolvePlay(site: site, vod: vod, episode: episode)
+        guard let url = URL(string: resolution.url) else { throw URLError(.badURL) }
+        let headers = headers(for: resolution, site: site)
+        return (try await preflight.prepare(url, headers: headers, original: resolution.original), headers, resolution)
+    }
+
+    /// 取视频时要带的请求头
+    nonisolated private static func headers(for resolution: PlayResolution, site: Site) -> [String: String] {
+        var headers = HeaderParser.parse(site.header)
+        headers.merge(resolution.headers) { _, required in required }   // 源对这一集的要求优先于站点级
+        // B 站 CDN 要求浏览器 UA + Referer，否则 403
+        if let host = URL(string: resolution.url)?.host?.lowercased(),
+           host.contains("bilivideo") || host.contains("bilibili") {
+            headers["User-Agent"] = ManagedAndroidSpiderClient.bilibiliUserAgent
+            headers["Referer"] = "https://www.bilibili.com/"
+            let sessdata = (UserDefaults.standard.string(forKey: "tvboxmac.bilibiliSESSDATA") ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sessdata.isEmpty { headers["Cookie"] = "SESSDATA=\(sessdata)" }
+        }
+        return headers
     }
 
     /// 置顶：把播放窗口提升到浮动层，切到其他 App 时仍可见。
@@ -787,54 +885,96 @@ struct PlayerView: View {
         win.toggleFullScreen(nil)
     }
 
-    /// 播放失败自动换线路：同一集（按组内位置）依次尝试其余播放组；
-    /// 已失败的线路记在 payload（跨重建持久），全部试完 → 显示无法播放
-    /// - Parameter reason: 当前线路失败的原因
+    // MARK: - 找能播的线路
+
+    /// 现在这条已经放出来了
+    private var hasVideo: Bool { playUrl != nil && controller.hasData && controller.error == nil }
+
+    /// 其他线路的集数列表，按源给的顺序；没有这一集的、这次已经失败的除外
+    private var otherLines: [[Episode]] {
+        guard let position = episodes.firstIndex(where: { $0.id == episode.id }) else { return [] }
+        let failed = playerSession.payload?.failedGroups ?? []
+        return lineGroups.filter { $0 != episode.group && !failed.contains($0) }
+            .map { vod.episodes(group: $0) }.filter { position < $0.count }
+    }
+
+    /// 3 秒还没有画面，就同时检查其他线路。找到了也不急着换：现在这条确认取不到视频才马上换，
+    /// 还没有结论的等到 7 秒，取得到、只是慢的等到 12 秒
+    private func watchForDeadLine() {
+        let start = Date()
+        lineWatch = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled, !hasVideo, !otherLines.isEmpty else { return }
+            PlayerLog.append("⇄ 线路[\(episode.group)] 3 秒没有画面，同时检查其他 \(otherLines.count) 条线路")
+            lineNotice = "线路[\(episode.group)]还没有画面，正在同时检查其他线路…"
+            guard let found = await findOtherLine() else {
+                if !Task.isCancelled { lineNotice = "其他线路都不能播，继续等线路[\(episode.group)]…" }
+                return
+            }
+            while !Task.isCancelled, !hasVideo, controller.deliversVideo != false,
+                  Date().timeIntervalSince(start) < (controller.deliversVideo == true ? 12 : 7) {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard !Task.isCancelled, !hasVideo else { return }
+            switchTo(found)
+        }
+    }
+
+    /// 同时检查其他线路，返回已经加载好的那条
+    private func findOtherLine() async -> LoadedLine? {
+        guard let position = episodes.firstIndex(where: { $0.id == episode.id }) else { return nil }
+        return await lineSearch.find(among: otherLines, check: { [client = appState.client, preflight = appState.streamPreflight, site, vod] list in
+            @Sendable func address() async throws -> (url: URL, headers: [String: String], resolution: PlayResolution) {
+                try await Self.address(of: list[position], site: site, vod: vod, client: client, preflight: preflight)
+            }
+            let line = try await address()
+            let player = try await PlayerController.loaded(line.url, headers: line.headers) { try await address().url }
+            return LoadedLine(episode: list[position], episodes: list, resolution: line.resolution, url: line.url, player: player)
+        }, onFailure: { list, error in
+            PlayerLog.append("⇄ 线路[\(list[position].group)]不能播: \(error.localizedDescription.prefix(90))")
+            markFailed(list[position].group)
+        })
+    }
+
+    private func stopLineSearch() {
+        lineWatch?.cancel()
+        lineWatch = nil
+        lineSearch.stop()
+        lineNotice = nil
+    }
+
+    /// 失败的线路记在 payload 里：换线路会重建播放器，不能又换回来；详情窗口也据此置灰
+    private func markFailed(_ group: String) {
+        guard playerSession.payload?.failedGroups.contains(group) == false else { return }
+        playerSession.payload?.failedGroups.append(group)
+    }
+
+    private func switchTo(_ line: LoadedLine) {
+        guard playerSession.payload?.episode.id == episode.id else { return }   // 已经换过了
+        lineSearch.handOver()
+        markFailed(episode.group)
+        keepPosition(for: line.episode)
+        playerSession.loadedLine = line
+        playerSession.payload?.episode = line.episode
+        playerSession.payload?.episodes = line.episodes
+        PlayerLog.append("⇄ 已切换到线路[\(line.episode.group)]")
+    }
+
+    /// 现在这条播不了：换到确认能播的线路；一条都没有才报错
+    /// - Parameter reason: 现在这条失败的原因
     private func tryNextLine(after reason: String) async {
-        var reason = reason
-        let groups = vod.playGroups
-        guard groups.count > 1,
-              let pos = episodes.firstIndex(where: { $0.id == episode.id }),
-              let gIdx = groups.firstIndex(of: episode.group) else {
+        guard lineGroups.count > 1 else {
             resolveError = "无法播放：\(reason)"
             return
         }
-        // 记录当前线路失败（每次切换会重建播放器，状态必须存 payload）
-        var failed = playerSession.payload?.failedGroups ?? []
-        if !failed.contains(episode.group) { failed.append(episode.group) }
-        playerSession.payload?.failedGroups = failed
-        PlayerLog.append("⇄ 线路[\(episode.group)]失败（已试 \(failed.count)/\(groups.count) 组）")
-        lastLineFailure = "线路[\(episode.group)]失败（已试 \(failed.count)/\(groups.count)），正在换下一条…"
-        guard failed.count < groups.count else {
-            resolveError = "无法播放，\(groups.count) 条线路都试过了。最后一条：\(reason)"
-            PlayerLog.append("❌ 所有线路均失败，停止换线路")
-            return
-        }
-        for offset in 1..<groups.count {
-            let g = groups[(gIdx + offset) % groups.count]
-            guard g != episode.group, !failed.contains(g) else { continue }
-            let list = vod.episodes(group: g)
-            guard pos < list.count else { continue }
-            let cand = list[pos]
-            // 不再按直连过滤：相对路径组（网页播放页）spider 的 play 也能解析，
-            // 解析 + 12s 超时本身就是试错；全直连过滤会让全相对源的换线路没有候选
-            PlayerLog.append("⇄ 尝试[\(g)] \(cand.title)")
-            do {
-                // 先试解析，成功才切（切换会重建播放器并自动播放）
-                _ = try await appState.client.resolvePlayUrl(site: site, vod: vod, episode: cand)
-                keepPosition(for: cand)
-                playerSession.payload?.episode = cand
-                playerSession.payload?.episodes = list
-                PlayerLog.append("⇄ 已切换到线路[\(g)]")
-                return
-            } catch {
-                if !failed.contains(g) { failed.append(g) }
-                playerSession.payload?.failedGroups = failed
-                reason = error.localizedDescription
-                PlayerLog.append("⇄ 线路[\(g)]解析失败: \(error.localizedDescription.prefix(90))")
-            }
-        }
-        resolveError = "无法播放，\(groups.count) 条线路都试过了。最后一条：\(reason)"
+        lineWatch?.cancel()
+        markFailed(episode.group)
+        PlayerLog.append("⇄ 线路[\(episode.group)]失败，同时检查其他 \(otherLines.count) 条线路")
+        lineNotice = "线路[\(episode.group)]播不了，正在同时检查其他线路…"
+        let found = await findOtherLine()
+        guard !hasVideo else { return }
+        if let found { return switchTo(found) }
+        resolveError = "无法播放，\(lineGroups.count) 条线路都查过了。现在这条：\(reason)"
         PlayerLog.append("❌ 所有线路均失败，停止换线路")
     }
 }
@@ -848,6 +988,7 @@ struct PlayerView: View {
     var episodes: [Episode] = []
     var currentIndex: Int = 0
     var onSwitchEpisode: ((Episode) -> Void)?
+    var loaded: PlayerController?
 
     var body: some View {
         VStack(spacing: 12) {

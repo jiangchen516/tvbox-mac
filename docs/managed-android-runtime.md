@@ -1,5 +1,8 @@
 # Managed Android Runtime 设计与实测记录
 
+> 2026-12-29 起默认用安卓 11 精简版（`aosp_atd`，AVD `TVBoxMac_Light`），停止时存下状态、下次接着用。现状见 `HANDOFF.md` 第 4 节；
+> 下面是早期用安卓 15 时的记录。
+
 本分支探索在 macOS App 内按需管理 Android/Dex Spider 运行时。目标是让 `type=3` / `csp_` 源不依赖用户外接 Android 设备。
 
 ## 当前阶段（2026-09-20 更新）
@@ -14,7 +17,7 @@
 - 惰性启动（`ManagedAndroidSpiderRuntime`）：只有真正请求 jar/csp 站点才拉起模拟器，原生 CatVod 路径零开销
 - Bridge APK 构建脚本（`scripts/build-android-bridge.sh`）+ 打包进 App Resources（存在才打包）
 - **端到端实测通过**（见下文「实测记录」）
-- 模拟器进程随 App 退出清理（applicationWillTerminate → runtime.stop()，有界等待；崩溃残留另议）
+- 模拟器进程随 App 退出清理（applicationWillTerminate → runtime.stop()，有界等待）；App 崩溃留下的，下次启动时先停掉
 
 尚未完成：
 

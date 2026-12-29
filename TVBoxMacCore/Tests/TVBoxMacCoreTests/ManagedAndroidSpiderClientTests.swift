@@ -716,4 +716,16 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
         XCTAssertEqual(sports, ["NBA"])
         XCTAssertEqual(films, ["电影"])
     }
+
+    /// 源的应答常是一段 JSON 文本：里面很长的数字 id 要原样用来打开详情
+    func testLongNumericIdSurvivesFromListToDetail() async throws {
+        let list = AndroidDexBridgeResponse(id: "1", ok: true, data: .string(#"{"list":[{"vod_id":1234567890123456789,"vod_name":"片"}]}"#))
+        let transport = FakeDexTransport(response: list)
+        let client = ManagedAndroidSpiderClient(transport: transport)
+        let site = Site(name: "源", api: "csp_S", type: 3)
+        let film = try await client.search(site: site, keyword: "片", page: 1).list[0]
+        _ = try await client.detail(site: site, vodId: film.displayId)
+        let request = await transport.lastRequest()
+        XCTAssertEqual(request?.arguments["vodId"], .string("1234567890123456789"))
+    }
 }

@@ -6,18 +6,12 @@ import Foundation
 public actor SpiderClient {
     private let cacheDir: URL?
     private let http: HTTPFetching
-    public var parses: [ParseRule] = []
-    public var globalHeader: [String: String] = [:]
     public var globalSpiderURL: String?          // 配置级 spider 地址（jar/js）
 
     public init(cacheDir: URL? = nil, http: HTTPFetching = HttpClient()) {
         self.cacheDir = cacheDir
         self.http = http
     }
-
-    public func setParses(_ p: [ParseRule]) { parses = p }
-
-    public func setGlobalHeader(_ h: [String: String]) { globalHeader = h }
 
     public func setGlobalSpiderURL(_ u: String?) { globalSpiderURL = u }
 

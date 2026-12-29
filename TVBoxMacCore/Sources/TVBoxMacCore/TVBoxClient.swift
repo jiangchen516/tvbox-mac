@@ -33,15 +33,10 @@ public actor TVBoxClient {
         self.managedAndroidSpider = managedAndroidSpider
     }
 
-    /// 加载配置后同步 parses/header/spider 到两个 client
+    /// 加载配置后同步配置级 spider 地址到两个 client
     /// - Parameter spiderURL: 配置级 spider 地址（已解析为绝对 URL、剥 md5 后缀）；
     ///   传 nil 时退回 config.spider 原文
     public func configure(_ config: TVBoxConfig, spiderURL: String? = nil) async {
-        await catVod.setParses(config.parses)
-        await spider.setParses(config.parses)
-        let h = HeaderParser.parse(config.header)
-        await catVod.setGlobalHeader(h)
-        await spider.setGlobalHeader(h)
         // 配置级 spider 地址（jar/js），spider 站点用它找实现。
         // 相对路径（"./jar/fan.txt"）必须先解析成绝对 URL，否则 Bridge 下载 jar 失败
         await spider.setGlobalSpiderURL(spiderURL ?? config.spider)
@@ -72,7 +67,7 @@ public actor TVBoxClient {
         categoryCache.removeAll(keepingCapacity: true)
         detailCache.removeAll(keepingCapacity: true)
         browseCache.removeAll(keepingCapacity: true)
-        // 默认用第一份配置的 parses/header
+        await catVod.setConfigs(resolved.filter(\.enabled))
         // 配置级 spider 的相对路径（"./jar/fan.txt"）先按该配置的 URL 解析成绝对 URL
         if let first = resolved.first {
             await configure(first.config, spiderURL: first.resolvedGlobalSpiderURL())

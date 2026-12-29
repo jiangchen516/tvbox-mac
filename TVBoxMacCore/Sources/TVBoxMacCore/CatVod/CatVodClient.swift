@@ -10,8 +10,9 @@ public actor CatVodClient {
     private let http: HTTPFetching
     private let parseEngine: ParseRuleEngine
     private let adFilter: AdFilter
-    public var parses: [ParseRule] = []
-    public var globalHeader: [String: String] = [:]
+    // 每个源所属配置里的解析规则和请求头（按 site.id）
+    private var parses: [String: [ParseRule]] = [:]
+    private var configHeaders: [String: [String: String]] = [:]
     public var defaultUA: String = HTTPDefaults.defaultUA
     // 分类缓存（按 site.id）：API 的 ac=list/class → (分类名列表, 分类名→type_id 映射)
     private var categoryCache: [Site: ([String], [String: Int])] = [:]   // 按完整定义记：换配置后同名的源可能是另一个站
@@ -24,8 +25,18 @@ public actor CatVodClient {
         self.adFilter = adFilter
     }
 
-    public func setParses(_ p: [ParseRule]) { parses = p }
-    public func setGlobalHeader(_ h: [String: String]) { globalHeader = h }
+    /// 解析规则和请求头跟着源走。不能都用第一份配置的：它可能已停用，也和别的配置里的源无关
+    public func setConfigs(_ configs: [LoadedConfig]) {
+        parses = [:]
+        configHeaders = [:]
+        for loaded in configs {
+            let header = HeaderParser.parse(loaded.config.header)
+            for site in loaded.config.sites {
+                parses[site.id] = loaded.config.parses
+                configHeaders[site.id] = header
+            }
+        }
+    }
 
     // MARK: - URL 构造（api 可能已含 ? 或带/不带尾部斜杠，两种都兼容）
     func buildApiUrl(_ api: String, query: String) -> String {
@@ -37,7 +48,7 @@ public actor CatVodClient {
     }
 
     private func requestHeaders(_ site: Site) -> [String: String] {
-        var h = globalHeader
+        var h = configHeaders[site.id] ?? [:]
         for (k, v) in HeaderParser.parse(site.header) { h[k] = v }
         if let ua = site.ua, !ua.isEmpty { h["User-Agent"] = ua }
         return h
@@ -154,11 +165,12 @@ public actor CatVodClient {
         }
         // 广告过滤（url 形态）
         url = adFilter.apply(to: url, rules: nil)
-        // 无 parse 规则 → 地址直接可播
-        guard let rule = parses.first else { return url }
+        // 视频直链本来就能播，送去解析反而会失败；「Demo」「Parallel」这类聚合规则不是网址，这里用不了
+        let rules = (parses[site.id] ?? []).filter { $0.type <= 1 && $0.url.lowercased().hasPrefix("http") }
+        guard !WebViewParser.isMediaURL(url), let rule = rules.first else { return url }
         let ua = site.ua ?? defaultUA
         return try await parseEngine.resolve(url: url, rule: rule,
                                              siteHeader: requestHeaders(site),
-                                             globalHeader: globalHeader, ua: ua)
+                                             ua: ua)
     }
 }

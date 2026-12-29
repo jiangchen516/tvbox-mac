@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-12-28 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：241/241
+> 更新时间：2026-12-29 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：274/274
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -34,7 +34,7 @@ e4dda5d feat(release): v0.3.0 with changelog and tag-driven release workflow
 
 ```bash
 bash scripts/setup.sh            # 默认：装齐 SDK/AVD/Bridge + 构建 + 打包
-bash scripts/setup.sh --test     # 额外跑 241 个单测
+bash scripts/setup.sh --test     # 额外跑 274 个单测
 bash scripts/setup.sh --run      # 构建后直接运行
 bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 ```
@@ -44,7 +44,7 @@ bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 - 完整 Xcode 27（只装 CLT 时 SwiftUI 应用层编不过、`swift test` 跑不了）；
   非默认路径：`export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`
 - 无第三方 Swift 包；全部系统框架（SwiftUI/AVKit/AVFoundation/JavaScriptCore/AppKit/CryptoKit）
-- 本机已具备 Android 运行时：SDK `~/Library/Android/sdk`、AVD `TVBoxMac_Runtime`
+- 本机已具备 Android 运行时：SDK `~/Library/Android/sdk`、AVD `TVBoxMac_Light`（安卓 11 精简版，2026-12-29 换上；以前的 `TVBoxMac_Runtime` 还在，不再使用）
   （`~/Library/Application Support/TVBoxMac/managed-android-runtime/avd`）、
   Bridge `.build/AndroidDexBridge-release.apk`
 
@@ -52,7 +52,7 @@ bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 
 ```bash
 swift build -c release
-swift test                                   # 241 tests
+swift test                                   # 274 tests
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 ```
 
@@ -95,6 +95,7 @@ TVBoxMacCore/
   Live/LiveParser           txt/m3u 直播频道解析（分组/多线路/GB18030/base64）
   Live/LiveClient           直播列表抓取 + TTL 缓存
   Player/PlayerController    AVPlayer、断点、停滞重连、睡眠恢复
+  Player/LineCheck           同时检查几条线路，找出真的能播的（界面侧：UI/Common/LineSearch）
   Player/BridgePlaylist      Bridge 代理 HLS：改写模拟器内部地址 + 代 AVPlayer 加载播放列表
   Player/TransportStream     整个 TS 文件的直链：在本机切成 HLS 给 AVPlayer，链接过期自动换新
   Config / CatVod / Parser / AdFilter / History  协议层
@@ -177,7 +178,27 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   - 续播位置按集记、不按线路记：记在第一条线路的同一集名下（`Vod.sameEpisodeOnFirstLine`：先按集名，再在集数相同时按位置），
     换线路、隔天打开别的线路都接着看；认不出是同一集的线路，在播放器里换过去时把位置抄给它。以前每条线路各记的位置打开时自动搬过来。
     离结尾不到 10 秒算看完，下次从头放。已知的例外：个别源用「线路」来分季，不同季的同名集会共用一个位置；
-  - 播放失败同一时间只有一条提示：正在换线路（橙色），或播不了的原因加「重试」（红色，`PlayerView.failure`）。「重试」会清掉失败标记、
+  - 放完自动播放下一集（`PlayerController.finishCount` → `playFollowingEpisode`，选集规则在 `Episode.following`）。不接着放的情况：最后一集；
+    不到 30 秒的（多半是提示短片，否则会一路跳到最后一集）；只有几项又都没有编号的（同一部片的不同版本）。实测 872 份真实列表没有倒序的；
+  - 换集、换线路会重建 `PlayerView`：音量、倍速、置顶经 `PlayerPayload` 传给新的播放器，全屏状态从窗口读。以后加这类状态也要一起传；
+  - 自动找能播的线路（2026-12-29，`LineCheck` + `PlayerView.watchForDeadLine`）。以前一条一条试，每条死线路白等 12 秒，实测最长 83 秒才有画面：
+    - 起播 3 秒没有画面、或者现在这条直接失败，就同时检查其他线路。最多 4 条一起：Bridge 里的 `play` 是排队做的，塞多了用户接着要的东西得等；
+    - 死线路靠 `LineCheck.confirmVideo`（照播放器的走法取到视频数据为止）几秒筛掉，同时由真的播放器在后台加载（`PlayerController.loaded`）；
+      加载好的播放器直接交给新的 `PlayerView`（`PlayerSession.loadedLine`），换过去马上有画面；
+    - 不能只靠自己查：开头 64 KB 取得到的 10 条里，播放器 12 秒内放得出来的只有 5 条。服务器快慢能差一百倍，整个文件的线路要先取好几 MB。
+      几条一起加载不会互相拖慢（实测）；
+    - 什么时候换：现在这条确认取不到视频就马上换，还没有结论的等到 7 秒，取得到、只是慢的等到 12 秒。没有别的可换时，慢的线路最多等 30 秒，
+      不再 12 秒就判死。按超时处理过的线路后来又放出来时，错误提示和失败标记会自动消失；
+    - 直播频道也一样（`LiveView.watchForDeadLine`，后台找线路的部分和播放器共用 `LineSearch`）。不同的地方：自动选的线路 3 秒没有画面，
+      就换到先加载好的那条，不再等它（看直播要紧的是马上有画面；能播的地址 2–4 秒就有画面）；用户用 ‹ › 自己选的给足时间，播不了才换。
+      最多 6 条一起查：再多，能播的几路直播会互相抢带宽，都起不来（实测同时起几十路时，能播的从 40 条降到 27 条）。有的频道有一百多个地址，30 秒查不完就算没有。
+      直播换线路时连播放器一起换（`LivePlayer`），音量和静音照旧；
+    - 陷阱：macOS 27 新的播放控制条遇到真实的直播流会崩溃（AVKit 自己的问题，一个只有 `AVPlayerView` 的小程序也会），但只影响标记为 SDK 26 及以上的程序。
+      SwiftPM 构建出来的 App 标记是 13.0（`otool -l` 看 `LC_BUILD_VERSION`），不受影响；以后换构建方式要先查这个标记，单独编译的测试程序也要加
+      `-Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker 13.0`；
+    - 几条都能播时用源里排在前面的：第一条加载好以后，再给排在它前面的 1 秒。失败的标记换集时清掉；
+    - 网页解析（`WebViewParser`）每次用新的实例，几条线路一起解析不会互相打断。关窗口、换集会取消没做完的解析：以前地址晚到时会在后台放出声音；
+  - 播放失败同一时间只有一条提示：正在检查其他线路（橙色），或播不了的原因加「重试」（红色，`PlayerView.failure`）。「重试」会清掉失败标记、
     重新解析，并从断开处或上次的位置继续；
   - Mac 睡眠唤醒后重取流并定位，但保持暂停，绝不自动播放。
 - B 站 DASH（哔哔合集）：识别 `application/dash+xml` + 数组 url，改用
@@ -211,6 +232,23 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 - 模拟器启动后自检联网（`EmulatorNetworkCheck`）：经 Bridge 的 `/v1/media` 打开三个常见网站，多数失败而本机正常就
   重启一次；结果每次都记日志 `🌐 模拟器联网自检`。
 - 运行时退出清理：终止模拟器 + 关闭专用 ADB server（不影响 5037）。
+- 模拟器省内存、快启动（2026-12-29，`ManagedAndroidRuntimeController` + `ManagedAndroidSpiderRuntime`）：
+  - 每次正常停止时存下状态（`adb emu avd snapshot save ready`，1 秒多），下次用 `-snapshot ready` 接着用，约 1.5 秒就绪；完整启动要 45 秒左右，
+    因为精简版没有桌面，安卓要等满 30 秒的开机时限才让应用启动；
+  - 状态存在 `<AVD>.avd/snapshots/ready`，能不能用看 `<AVD>.avd/saved-state.txt`：正常存好才写，启动时先删掉。所以崩溃、存到一半、
+    Bridge 或模拟器换了版本，都会自动改成完整启动。唤醒 10 秒没有应答也一样；
+  - 唤醒会把安卓的磁盘也退回到存的那一刻，所以必须每次停止都存，不能只存一次「干净」的状态，否则登录信息和下载的 jar 每次都会丢；
+  - 唤醒后要拨时钟（`su 0 date @…`）：安卓的时钟停在存的那一刻；
+  - 唤醒后还要关掉存之前的网络连接（`ss -K -t`）：对方早就没有了，用到它们的请求要干等十来秒。没关之前，联网自检会误判断网而重启；
+  - 断网后的重启必须 `stop(saving: false)`，否则存下的还是断网的状态；
+  - Bridge 传视频的 12 个线程等服务器没有时限（`BridgeServer` 的 `readTimeout(0)`）：碰到一直不应答的服务器就永远占着，占满以后
+    经模拟器的视频和联网自检全都卡住，看上去像断网。关掉连接就能放出来（0.07 秒，`closeConnections`）：自检认为断网时先关掉再查一次，
+    仍然不通才重启；经模拟器放过视频以后也清一次。根治要给 Bridge 加上时限并重新构建，还没做；
+  - 接着用时不做启动后的联网自检（省 1 秒）；真的断网了，源一失败就会查；
+  - App 崩溃或被强制退出会留下模拟器：下次启动先按设备名和端口找到它、停掉（`terminateLeftover`，日志 `🧹`），再完整启动；
+  - 5 分钟没有请求就停（`stopWhenIdle`）。视频经模拟器传输时不停：播放器和下载任务在 `EmulatorStreams` 里登记自己用的地址；
+  - 内存只有 `-lowram -qemu -m 1024` 才压得下去，`-memory` 会被模拟器自己规定的最小值盖掉。实测 Mac 多用 1.3–1.6 GB（安卓 15 是 3 GB）；
+    768 MB 也能用但快满了，512 MB 起不来。活动监视器显示的数字把安卓的内存算了两遍。
 - 启动时后台刷新已启用的远程配置一次，之后每次启用配置也刷新刚启用的那份（停用期间不刷新，保存的版本可能很旧），失败保留缓存；
   写回时只替换内容（`ConfigStore.updateContent`）：刷新期间被停用、删除的配置不会被重新启用或加回来；
   刷新完成只换数据、停在当前页面
@@ -220,6 +258,9 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   （全站搜索并发，共用会串站）；`play_video` 传所选集在 `vod_play_url` 里的原文。
 - parse=1 网页解析：`WebViewParser` 是单例，每次解析开始要清 `captured`，否则一次启动只能成功一次；上一个还没解析完时，
   新的直接接手（用户换了一部），不能拒绝。
+- 普通源（type=1）播放：视频直链原样播放；其他地址才用解析规则，而且用的是源自己那份配置里的（`CatVodClient.setConfigs`，按 site.id），
+  只认 type 0/1 且是网址的规则。真实配置的第一条规则多半是「Demo」「Parallel」这类聚合类型，这里用不了。
+- JSON 里超过 16 位的整数存成字符串（`LenientJSON.number`）：`JSONValue.number` 是 Double，放进去会丢掉末尾几位，影片 id 就对不上了。
 - 影片身份一律用 `Vod.displayId`，不要用 `vod_id`（复合字符串 id 的源 `vod_id` 全是 0）：续播位置、收藏、
   「正在播放」高亮都按它区分；从历史续播时用记录补上详情缺失的 id/片名（`DetailView.merged`）。
 - 源的身份用 `Site.id`。不同配置常用同一个 key（用户的 30 份配置里有 378 个重复），内容却可能完全不同，例如「瓜子」在一份里是
@@ -229,7 +270,7 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 - 源返回的数字可能超出整数范围：转整数用 `Int(exactly:)`，直接 `Int(n)` 会闪退。
 - 观看历史：点击记录打开信息页，播放按钮直接续播；支持单条删除/清空；旧记录可补图。
 - 电视直播：配置 `lives` → 在线 m3u/txt 频道列表或内联 `channels` 数组；支持 `,#genre#` 分组、`#` 多线路合并、
-  UTF-8/GB18030/base64 容错、频道搜索、播放器内线路切换、线路失败自动回退、全屏时频道栏隐藏（左边缘滑出）/置顶；
+  UTF-8/GB18030/base64 容错、频道搜索、播放器内线路切换、播不了时同时检查其他线路、全屏时频道栏隐藏（左边缘滑出）/置顶；
   判断 m3u 只看行首的 `#EXTINF`：txt 列表的网址里会混进这个词，曾让一份 6642 个频道的列表全部丢失；
   `LiveClient` 5 分钟缓存 + 手动刷新；无 URL / 非 http(s) 的条目会提示不支持；
   m3u 的逐频道 `#EXTVLCOPT` UA/Referer 会被继承；m3u 的 `#EXTGRP` 分组会被识别。
@@ -243,7 +284,7 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
    玩偶哥哥/厂长站点接口与当前配置不匹配等。UI 已给出「源不可用」提示与换源建议（2026-12-27），
    无需再改 UI；源恢复后自动恢复正常。
 2. **DASH 通用性**：目前只对 B 站做了 mp4 回退；其他 DASH 源仍会提示不支持。
-3. **托管运行时冷启动慢**：首次 jar 源要等模拟器/Bridge；设置里可开「启动时预热」。
+3. **第一次启动安卓慢**：约 45 秒，以后一两秒；设置里可开「启动时预热」。App 更新带了新的 Bridge 时，也要这样启动一次。
 4. **直播限制**：只支持 `lives` 的在线 m3u/txt 列表或内联 `channels`；spider 动态直播、EPG 回看未做
    （EPG 当前节目/节目单与频道台标已实现）；指向 `127.0.0.1` 的直播源由安卓里的源程序提供，连不上时说明不支持；非 http(s) 地址（如 `proxy://`）只提示不支持。
 5. **未做**：小程序框架、网盘/登录类源、正式签名与 Release 分发。
@@ -251,8 +292,6 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
    ES module 脚本（`export default`，如 drpy 类）未实现。
 7. **版本 0.5.0**：2026-12-27 已 bump，代码已推送到 main，还没打 tag，先日常使用一两天再发布。推送 `v*` tag 会自动构建并公开发布
    （`.github/workflows/build-macos.yml`）；发布时把 CHANGELOG 里的「未发布」换成日期。上一个发布版是 `v0.4.0`。
-8. **网页解析规则**：只用列表里第一份配置的 `parses`，哪怕它是停用的；而且只要有规则，type=1 源的直链也会先送去解析，可能因此播不了。
-9. **很长的数字 id**：JSON 里超过 16 位的数字 id 会丢失精度（`JSONValue.number` 是 Double），这类影片打不开详情。
 
 ---
 
@@ -275,7 +314,7 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 
 | 现象 | 先看 |
 |---|---|
-| 所有 jar 源同时打不开 | 看日志 `🌐 模拟器联网自检`；断网会自动重启运行时，没有的话在设置里手动重启；或运行 `install-android-runtime.sh` 检查组件 |
+| 所有 jar 源同时打不开 | 看日志 `🌐 模拟器联网自检`；断网会自动重启运行时（约 45 秒），没有的话在设置里手动重启；或运行 `install-android-runtime.sh` 检查组件 |
 | 某个源空数据/详情空 | UI 会提示「源不可用」；该源失效或接口与配置不匹配，换源；看日志 `Bridge←` 行 |
 | jar 更新了，源还是旧的 | 看日志 `📦`：新版本下载失败或与校验值不符会继续用旧的；配置没写校验值的 jar 不会自动更新 |
 | 荐片打不开 | 2026-12-27 实测其服务器对首页、分类、详情都回 HTTP 500（搜索正常），两份配置里的都一样，只能等它恢复 |
@@ -284,5 +323,5 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 | 播放黑屏 | 换线路；看 `▶ play`、`item.status`、`accessLog` |
 | jar 源播放报 -1004 | 播放列表里还有模拟器内部地址没被改写：抓一份列表，看 `BridgePlaylist.rewrite` 是否认得那种写法 |
 | 直播没有频道/加载失败 | 确认配置 `lives` 的 url 是 http(s) 在线 txt/m3u；看日志 `📺 直播源`、`❌ 直播源加载失败` |
-| 某个直播频道播不了 | 该频道多条线路会自动回退；全失败→换台或刷新列表（源自身失效常见） |
+| 某个直播频道播不了 | 会同时检查该频道的其他线路；都不行→换台或刷新列表（源自身失效常见） |
 | 广告/失效配置 | 重新导入配置；启动刷新失败会保留旧缓存 |

@@ -12,9 +12,14 @@ final class LoopbackServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "loopback-server")
     private let body: @Sendable (String) -> String?
     private var requests: [Request] = []
+    private var waiting: [NWConnection] = []
+    /// 接受连接，但一直不应答的请求（start 之前设置）
+    var ignores: (Request) -> Bool = { _ in false }
 
     /// body 返回它表示不应答、直接断开连接
     static let hangUp = "<hang up>"
+    /// 以它开头的内容按 206 回答（服务器支持按范围取）
+    static let partial = "<206>"
 
     /// - Parameter body: 请求路径 → 响应内容；nil 回 404
     init(body: @escaping @Sendable (String) -> String?) throws {
@@ -59,9 +64,11 @@ final class LoopbackServer: @unchecked Sendable {
                 headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
             }
             requests.append(Request(target: target, headers: headers))
-            let text = body(target)
+            if ignores(requests.last!) { return waiting.append(connection) }
+            var text = body(target), status = text == nil ? "404 Not Found" : "200 OK"
             if text == Self.hangUp { return connection.cancel() }
-            let head = "HTTP/1.1 \(text == nil ? "404 Not Found" : "200 OK")\r\nContent-Type: application/vnd.apple.mpegurl\r\n"
+            if text?.hasPrefix(Self.partial) == true { text?.removeFirst(Self.partial.count); status = "206 Partial Content" }
+            let head = "HTTP/1.1 \(status)\r\nContent-Type: application/vnd.apple.mpegurl\r\n"
                 + "Content-Length: \(text?.utf8.count ?? 0)\r\nConnection: close\r\n\r\n"
             connection.send(content: Data((head + (text ?? "")).utf8), completion: .contentProcessed { _ in connection.cancel() })
         }

@@ -49,6 +49,9 @@ public actor DownloadManager {
 
     public func download(mediaURL: URL, headers: [String: String], title: String) async throws -> DownloadResult {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let task = UUID().uuidString
+        EmulatorStreams.set(task, url: mediaURL)
+        defer { EmulatorStreams.set(task, url: nil) }
         let safe = Self.sanitize(title)
         let isHLS = mediaURL.path.lowercased().contains(".m3u8")
             || mediaURL.absoluteString.lowercased().contains(".m3u8?")

@@ -10,6 +10,7 @@ struct RemoteImage: View {
 
     @State private var image: NSImage?
     @State private var finished: Bool = false
+    @State private var loading: String?   // 正在取的图；图换了以后，旧的晚到也不能用
 
     // 进程级缓存：同一海报跨页面/跨站点不重复下载
     private static let cache = NSCache<NSString, NSImage>()
@@ -32,11 +33,21 @@ struct RemoteImage: View {
                     }
             }
         }
-        .onAppear { load() }
+        .onAppear {
+            if image == nil, !finished { load(rawPic) }
+        }
+        // 详情、历史的图片地址常常晚一步才到，换台时台标也会变。新图到之前先留着旧的，免得闪一下
+        .onChange(of: rawPic) { load($0) }
     }
 
-    private func load() {
-        guard let raw = rawPic, !raw.isEmpty, image == nil, !finished else { return }
+    private func load(_ rawPic: String?) {
+        loading = rawPic
+        finished = false
+        guard let raw = rawPic, !raw.isEmpty else {
+            image = nil
+            finished = true   // 没有图片：显示占位图标，不要一直转圈
+            return
+        }
         if let cached = Self.cache.object(forKey: raw as NSString) {
             image = cached
             finished = true
@@ -44,6 +55,7 @@ struct RemoteImage: View {
         }
         let (url, headers) = Self.parse(raw)
         guard let url else {
+            image = nil
             finished = true
             return
         }
@@ -52,11 +64,10 @@ struct RemoteImage: View {
         URLSession.shared.dataTask(with: req) { data, _, _ in
             let img = data.flatMap(NSImage.init(data:))
             DispatchQueue.main.async {
+                if let img { Self.cache.setObject(img, forKey: raw as NSString) }
+                guard loading == raw else { return }
                 finished = true
-                if let img {
-                    Self.cache.setObject(img, forKey: raw as NSString)
-                    image = img
-                }
+                image = img
             }
         }.resume()
     }

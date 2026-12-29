@@ -43,10 +43,10 @@ final class Replay {
     private var lastTick = Date()
 
     init() {
-        let controller = ManagedAndroidRuntimeController(
-            sdkRoot: URL(fileURLWithPath: environment["REPLAY_SDK"]!), avdName: "TVBoxMac_Runtime",
-            consolePort: 5560, adbServerPort: 5039, hostBridgePort: 29_978,
-            avdHome: work.appendingPathComponent("avd"), userHome: work.appendingPathComponent("android-home"))
+        let controller = ManagedAndroidRuntimeController.installed(
+            sdkRoot: URL(fileURLWithPath: environment["REPLAY_SDK"]!),
+            avdHome: work.appendingPathComponent("avd"), userHome: work.appendingPathComponent("android-home"),
+            consolePort: 5560, adbServerPort: 5039, hostBridgePort: 29_978)
         runtime = ManagedAndroidSpiderRuntime(controller: controller,
                                               bridgeAPK: URL(fileURLWithPath: environment["REPLAY_APK"]!))
         let spider = ManagedAndroidSpiderClient(transport: runtime, hostProxyPort: 29_978)
@@ -111,7 +111,7 @@ final class Replay {
     /// 模拟器还没启动就搜，和用户一打开 App 就点海报一样。返回有结果的源，先返回的在前
     private func search(_ keyword: String) async -> [String] {
         step = "搜索"
-        print("▶ 搜索「\(keyword)」（同时冷启动模拟器）…")
+        print("▶ 搜索「\(keyword)」（同时启动模拟器）…")
         let opened = Date()
         show(AllSitesSearchSheet(keyword: keyword))
         var boot = ""   // 配置里没有 jar 源时不会启动安卓

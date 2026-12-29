@@ -38,6 +38,16 @@ struct TVBoxMacApp: App {
 final class PlayerSession: ObservableObject {
     @Published var payload: PlayerPayload?
     @Published var isPreparing: Bool = false
+    /// 自动换线路时要换过去的那条，已经加载好了
+    var loadedLine: LoadedLine?
+}
+
+struct LoadedLine: Sendable {
+    let episode: Episode
+    let episodes: [Episode]
+    let resolution: PlayResolution
+    let url: URL   // 预检之后的
+    let player: PlayerController
 }
 
 /// 播放器窗口的载荷
@@ -46,6 +56,11 @@ struct PlayerPayload: Codable, Hashable {
     let vod: Vod
     var episode: Episode     // 切集时更新（同窗口换集）
     var episodes: [Episode]  // 换线路时同步更新（每组线路的集数列表不同）
+    // 换集、换线路会重建播放器，这些要接着用
+    var volume: Float = 1
+    var isMuted = false
+    var rate: Float = 1
+    var alwaysOnTop = false
     var failedGroups: [String] = []  // 已失败的线路（换线路跨重建持久，防无限循环）
 }
 
@@ -62,7 +77,8 @@ struct PlayerWindowView: View {
                            currentIndex: idx,
                            onSwitchEpisode: { newEp in
                                session.payload?.episode = newEp
-                           })
+                           },
+                           loaded: session.loadedLine?.episode.id == p.episode.id ? session.loadedLine?.player : nil)
                     .id(p.episode.id)   // 切集重建播放器（重新解析地址）
             } else if session.isPreparing {
                 VStack(spacing: 12) {

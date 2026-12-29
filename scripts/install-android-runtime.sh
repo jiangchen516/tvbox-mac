@@ -4,7 +4,8 @@
 # 做四件事：
 #   1. 确保存在 Android SDK 的 cmdline-tools（没有就下载官方 zip）
 #   2. 用 sdkmanager 安装 platform-tools / emulator / build-tools / 系统镜像
-#   3. 在 App Support 下创建 AVD（默认 TVBoxMac_Runtime）
+#      （安卓 11 精简版：没有界面和预装应用，占内存少、下载小）
+#   3. 在 App Support 下创建 AVD（默认 TVBoxMac_Light；以前的 TVBoxMac_Runtime 不动，App 不再用它）
 #   4. 可选：构建并签名 Bridge APK（需要 JDK 17，且会联网拉 Gradle 依赖）
 #
 # 用法:
@@ -13,14 +14,15 @@
 # 环境变量:
 #   ANDROID_SDK_ROOT          默认 ~/Library/Android/sdk
 #   TVBOX_CMDLINE_TOOLS_URL   cmdline-tools 下载地址（默认 Google 官方 mac 包）
-#   TVBOX_AVD_NAME            默认 TVBoxMac_Runtime
+#   TVBOX_AVD_NAME            默认 TVBoxMac_Light（App 只认这个名字）
 #
 # 不会删除任何已有 SDK 组件；已安装的会跳过。
 set -euo pipefail
 
 SDK=${ANDROID_SDK_ROOT:-"$HOME/Library/Android/sdk"}
-AVD_NAME=${TVBOX_AVD_NAME:-TVBoxMac_Runtime}
-SYSTEM_IMAGE="system-images;android-35;google_apis;arm64-v8a"
+AVD_NAME=${TVBOX_AVD_NAME:-TVBoxMac_Light}
+SYSTEM_IMAGE="system-images;android-30;aosp_atd;arm64-v8a"
+IMAGE_DIR="${SYSTEM_IMAGE//;//}"
 CMDLINE_URL=${TVBOX_CMDLINE_TOOLS_URL:-"https://dl.google.com/android/repository/commandlinetools-mac-13114758_latest.zip"}
 SUPPORT="$HOME/Library/Application Support/TVBoxMac/managed-android-runtime"
 AVD_HOME="$SUPPORT/avd"
@@ -34,7 +36,7 @@ while [ $# -gt 0 ]; do
     --with-bridge) WITH_BRIDGE=1 ;;
     --avd-name) AVD_NAME="$2"; shift ;;
     -h|--help)
-      sed -n '2,20p' "$0"; exit 0 ;;
+      sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "未知参数: $1" >&2; exit 2 ;;
   esac
   shift
@@ -82,7 +84,7 @@ pkg_installed() {
     "emulator") [ -x "$SDK/emulator/emulator" ] ;;
     "build-tools;35.0.0") [ -x "$SDK/build-tools/35.0.0/apksigner" ] ;;
     "platforms;android-35") [ -d "$SDK/platforms/android-35" ] ;;
-    "$SYSTEM_IMAGE") [ -d "$SDK/system-images/android-35/google_apis/arm64-v8a" ] ;;
+    "$SYSTEM_IMAGE") [ -f "$SDK/$IMAGE_DIR/system.img" ] ;;
     *) return 1 ;;
   esac
 }
@@ -99,7 +101,7 @@ done
 if [ ${#MISSING[@]} -gt 0 ]; then
   echo "---- 安装: ${MISSING[*]} ----"
   if [ "$ASSUME_YES" -eq 0 ]; then
-    printf "将下载约 1.5GB，继续？[y/N] "
+    printf "将下载约 1GB，继续？[y/N] "
     read -r ans; [ "${ans:-}" = "y" ] || [ "${ans:-}" = "Y" ] || fail "已取消"
   fi
   yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
@@ -124,41 +126,31 @@ if [ -f "$AVD_HOME/$AVD_NAME.ini" ]; then
   ok "AVD 已存在: $AVD_NAME"
 else
   echo "---- 创建 AVD $AVD_NAME ----"
-  AVDMANAGER=""
-  for p in "$SDK"/cmdline-tools/latest/bin/avdmanager "$SDK"/cmdline-tools/*/bin/avdmanager; do
-    [ -x "$p" ] && AVDMANAGER="$p" && break
-  done
-  CREATED=0
-  if [ -n "$AVDMANAGER" ]; then
-    if echo "no" | "$AVDMANAGER" create avd -n "$AVD_NAME" -k "$SYSTEM_IMAGE" -d pixel_5 --force >/dev/null 2>&1; then
-      CREATED=1
-    fi
-  fi
-  if [ "$CREATED" -eq 0 ]; then
-    # 兜底：手写 AVD 文件结构（avdmanager 在部分机器上枚举不到系统镜像）
-    warn "avdmanager 创建失败，改用手写 AVD 配置"
-    mkdir -p "$AVD_HOME/$AVD_NAME.avd"
-    cat > "$AVD_HOME/$AVD_NAME.ini" <<EOF
-avd.ini.encoding=UTF-8
-path=$AVD_HOME/$AVD_NAME.avd
-path.rel=avd/$AVD_NAME.avd
-target=android-35
-EOF
-    cat > "$AVD_HOME/$AVD_NAME.avd/config.ini" <<EOF
+  # 直接写配置文件：avdmanager 在部分机器上枚举不到系统镜像，而且会按手机的大屏幕配置，白占内存
+  mkdir -p "$AVD_HOME/$AVD_NAME.avd"
+  cat > "$AVD_HOME/$AVD_NAME.avd/config.ini" <<EOF
 avd.ini.encoding = UTF-8
-disk.dataPartition.size = 6442450944
+PlayStore.enabled = no
+disk.dataPartition.size = 2G
 hw.cpu.arch = arm64
 hw.cpu.ncore = 4
 hw.keyboard = yes
-hw.lcd.density = 420
-hw.lcd.height = 1920
-hw.lcd.width = 1080
-hw.ramSize = 2048
-image.sysdir.1 = system-images/android-35/google_apis/arm64-v8a/
-tag.display = Google APIs
-tag.id = google_apis
+hw.lcd.density = 160
+hw.lcd.height = 640
+hw.lcd.width = 320
+hw.ramSize = 1024
+image.sysdir.1 = $IMAGE_DIR/
+tag.display = AOSP ATD
+tag.id = aosp_atd
+target = android-30
+vm.heapSize = 256
 EOF
-  fi
+  cat > "$AVD_HOME/$AVD_NAME.ini" <<EOF
+avd.ini.encoding=UTF-8
+path=$AVD_HOME/$AVD_NAME.avd
+path.rel=avd/$AVD_NAME.avd
+target=android-30
+EOF
   [ -f "$AVD_HOME/$AVD_NAME.ini" ] || fail "AVD 创建失败"
   ok "AVD 已创建: $AVD_NAME"
 fi

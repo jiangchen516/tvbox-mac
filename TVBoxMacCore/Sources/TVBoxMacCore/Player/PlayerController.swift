@@ -14,6 +14,7 @@ public final class PlayerController: ObservableObject {
     @Published public var bufferedTime: Double = 0
     @Published public var networkSpeed: Double = 0   // 实测下载吞吐（bits/s，accessLog.observedBitrate）
     @Published public var rate: Float = 1.0
+    @Published public private(set) var finishCount = 0   // 每放完一次加一
     @Published public var error: String?
     /// 用户主动暂停（区别于启动缓冲时的非播放状态）
     @Published public private(set) var isUserPaused: Bool = false
@@ -22,6 +23,7 @@ public final class PlayerController: ObservableObject {
     private var timeObserver: Any?
     private var observersSetup: Bool = false
     private var positionKey: String?
+    private let streamID = UUID().uuidString
     private var saveTask: Task<Void, Never>?
     private var lastObservedPlaybackTime: Double = 0
     private var lastPlaybackProgressCAC: TimeInterval = 0
@@ -35,9 +37,11 @@ public final class PlayerController: ObservableObject {
     @Published public private(set) var reconnectAutoPlay: Bool = false
     private var lastSpeedRead: TimeInterval = 0   // 网速读取限频（5s 一次，降低对加载管线的干扰）
     private var lastBufferingState: Bool?
-    private var playStartCAC: TimeInterval = 0    // 初始加载超时检测（分段 CDN 无响应）
     private var initialTimeoutFired: Bool = false
-    private var initialTimeoutWork: DispatchWorkItem?
+    private var loadingWatch: Task<Void, Never>?
+    var loadingLimit: TimeInterval = 12   // 测试里调小
+    /// 起播几秒还没有画面时，自己去取过一次视频：取到了（只是慢）、没取到；还没有结论时是 nil
+    public private(set) var deliversVideo: Bool?
     private var logObservers: [NSObjectProtocol] = []
     private var statusObservation: NSKeyValueObservation?
     private var tcObservation: NSKeyValueObservation?
@@ -75,6 +79,13 @@ public final class PlayerController: ObservableObject {
         statusObservation = player.observe(\.currentItem?.status, options: [.new]) { [weak self] _, _ in
             guard let item = self?.player.currentItem else { return }
             PlayerLog.append("item.status=\(item.status.rawValue) error=\(item.error?.localizedDescription ?? "-")")
+            if item.status == .readyToPlay {
+                DispatchQueue.main.async { [weak self] in
+                    // 按超时处理过的慢线路，后来还是放出来了
+                    guard let self, self.player.currentItem === item, self.initialTimeoutFired else { return }
+                    self.error = nil
+                }
+            }
             if item.status == .failed {
                 PlayerLog.append(PlayerLog.errorEntrySummary(item))
                 if let err = item.error { PlayerLog.append("item.error 详情: \(err)") }
@@ -134,6 +145,13 @@ public final class PlayerController: ObservableObject {
                 }
             }
         }
+        logObservers.append(NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
+            self.isPlaying = false
+            self.finishCount += 1
+        })
         logObservers.append(NotificationCenter.default.addObserver(
             forName: .AVPlayerItemNewAccessLogEntry, object: nil, queue: .main
         ) { [weak self] note in
@@ -236,24 +254,86 @@ public final class PlayerController: ObservableObject {
         PlayerLog.append("❌ player.error: \(message)")
     }
 
+    /// 已经收到视频数据。起播超时、换线路都看它：没有数据的线路才可能是死的
+    public var hasData: Bool { bufferedTime > 0 || player.currentItem?.status == .readyToPlay }
+
     /// 初始加载超时：独立定时器（不能用周期时间 observer——AVPlayer 卡死在 t=0 时
-    /// 时间不前进，observer 不触发，实测超时永不执行 → 换线路永不启动）
-    private func scheduleInitialTimeout() {
-        initialTimeoutWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let s = self,
-                  !s.initialTimeoutFired,
-                  s.player.currentItem?.status != .readyToPlay,
-                  s.bufferedTime == 0 else { return }
-            // 分段播放 TS 时服务器肯定有响应，只是续播要先取好几 MB：再等一轮
-            if s.transportStream != nil, CACurrentMediaTime() - s.playStartCAC < 20 { return s.scheduleInitialTimeout() }
-            s.initialTimeoutFired = true
-            s.transportStreamTask?.cancel()
-            PlayerLog.append("❌ 初始加载超时：12s 无数据（分段 CDN 无响应）→ 触发换线路")
-            s.error = "流服务器 12 秒无数据（分段 CDN 无响应）"
+    /// 时间不前进，observer 不触发，实测超时永不执行 → 换线路永不启动）。
+    /// 没有画面的线路可能是死的，也可能只是慢（服务器远、文件索引大，播放器十几秒才攒够）：
+    /// 自己去取一次视频，取得到就多等一会儿
+    private func watchLoading(of url: URL, headers: [String: String]) {
+        loadingWatch?.cancel()
+        deliversVideo = nil
+        loadingWatch = Task { [weak self, limit = loadingLimit] in
+            let start = Date()
+            func sleep(until seconds: TimeInterval) async {
+                try? await Task.sleep(nanoseconds: UInt64(max(0, seconds - Date().timeIntervalSince(start)) * 1e9))
+            }
+            await sleep(until: limit / 4)
+            guard self?.isWaitingForData == true else { return }
+            // 本机分段播放 TS 时不用查，服务器肯定有应答，只是续播要先取好几 MB
+            var delivers = self?.transportStream != nil
+            if !delivers {
+                delivers = await LineCheck.firstPlayable(among: [url], timeLimit: limit * 3 / 4) {
+                    try await LineCheck.confirmVideo(at: $0, headers: headers)
+                } != nil
+            }
+            guard self?.isWaitingForData == true else { return }
+            self?.deliversVideo = delivers
+            await sleep(until: limit)
+            guard self?.isWaitingForData == true else { return }
+            guard delivers else { return self?.giveUpLoading("流服务器 12 秒无数据（分段 CDN 无响应）") ?? () }
+            PlayerLog.append("⏳ 线路取得到视频，只是慢，再等一会儿")
+            await sleep(until: limit * 2.5)
+            guard self?.isWaitingForData == true else { return }
+            self?.giveUpLoading("线路太慢，30 秒还没有画面")
         }
-        initialTimeoutWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: work)
+    }
+
+    private var isWaitingForData: Bool { !Task.isCancelled && !initialTimeoutFired && !hasData }
+
+    private func giveUpLoading(_ reason: String) {
+        initialTimeoutFired = true
+        transportStreamTask?.cancel()
+        PlayerLog.append("❌ 初始加载超时：\(reason) → 触发换线路")
+        error = reason
+    }
+
+    /// 在后台加载一条线路，停在开头；能流畅地开始放了才返回，播不了就抛出原因。
+    /// 自动换线路时用：换过去马上有画面，不用再加载一次
+    public static func loaded(
+        _ url: URL, headers: [String: String] = [:], renew: (@Sendable () async throws -> URL)? = nil
+    ) async throws -> PlayerController {
+        let controller = PlayerController()
+        controller.play(url: url, headers: headers, autoPlay: false, renew: renew)
+        do {
+            try await withThrowingTaskGroup(of: Bool.self) { group in   // true：加载好了
+                // 死线路 AVPlayer 要 12 秒才放弃，自己查几秒就知道
+                group.addTask { try await LineCheck.confirmVideo(at: url, headers: headers); return false }
+                group.addTask { @MainActor in
+                    while controller.player.currentItem?.isPlaybackLikelyToKeepUp != true {
+                        if let error = controller.error { throw LineCheck.NoVideo(error) }
+                        try await Task.sleep(nanoseconds: 100_000_000)
+                    }
+                    return true
+                }
+                while try await group.next() == false {}
+                group.cancelAll()
+            }
+            return controller
+        } catch {
+            controller.stop()
+            throw error
+        }
+    }
+
+    /// 开始放已经加载好的线路；以前看过的从上次的位置接着放
+    public func startLoaded() {
+        if let position = positionKey.flatMap(Self.savedPosition), position > 5 {
+            PlayerLog.append("续播 seek 到 \(PlayerLog.safeInt(position))s")
+            seek(to: position)
+        }
+        resume()
     }
 
     /// 重建媒体项；resumeAt 用于断流重连，autoPlay=false 用于睡眠唤醒后保持暂停。
@@ -267,6 +347,7 @@ public final class PlayerController: ObservableObject {
         renew: (@Sendable () async throws -> URL)? = nil
     ) {
         error = nil
+        EmulatorStreams.set(streamID, url: url)
         transportStreamTask?.cancel()
         transportStream = nil
         retryAsTransportStream = renew.map { renew in
@@ -278,6 +359,7 @@ public final class PlayerController: ObservableObject {
                     PlayerLog.append("▶ 服务器给的是整个 TS 文件，改为本机分段播放")
                     self.play(url: server.playlist, resumeAt: resumeAt, autoPlay: autoPlay, retryWhilePaused: retryWhilePaused)
                     self.transportStream = server
+                    EmulatorStreams.set(self.streamID, url: url)   // 本机只是转手，数据还是从原来的地址来
                 }
             }
         }
@@ -306,9 +388,8 @@ public final class PlayerController: ObservableObject {
         }
         let item = AVPlayerItem(asset: asset)
         player.replaceCurrentItem(with: item)
-        playStartCAC = CACurrentMediaTime()
         initialTimeoutFired = false
-        scheduleInitialTimeout()
+        watchLoading(of: url, headers: headers)
 
         let savedPosition: Double?
         if let resumeAt {
@@ -459,14 +540,17 @@ public final class PlayerController: ObservableObject {
         Self.setPosition(finished ? nil : currentTime, for: key)
     }
 
+    deinit { EmulatorStreams.set(streamID, url: nil) }
+
     public func stop() {
+        EmulatorStreams.set(streamID, url: nil)
         PlayerLog.append("⏹ stop t=\(PlayerLog.safeInt(currentTime))s")
         isUserPaused = false
         hasPlayedOnce = false
         playbackIntent = false
         reconnectWhilePaused = false
         saveTask?.cancel()
-        initialTimeoutWork?.cancel()
+        loadingWatch?.cancel()
         transportStreamTask?.cancel()
         transportStream = nil
         retryAsTransportStream = nil
@@ -495,6 +579,7 @@ public final class PlayerController {
     public var currentTime: Double { 0 }
     public var duration: Double { 0 }
     public var rate: Float { 1.0 }
+    public var finishCount: Int { 0 }
     public var error: String? { nil }
     public var isUserPaused: Bool { false }
 

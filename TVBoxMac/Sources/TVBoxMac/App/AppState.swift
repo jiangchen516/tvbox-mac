@@ -60,9 +60,8 @@ final class AppState: ObservableObject {
             for: .applicationSupportDirectory,
             in: .userDomainMask
         )[0].appendingPathComponent("TVBoxMac/managed-android-runtime", isDirectory: true)
-        let controller = ManagedAndroidRuntimeController(
+        let controller = ManagedAndroidRuntimeController.installed(
             sdkRoot: sdkRoot,
-            avdName: "TVBoxMac_Runtime",
             avdHome: supportRoot.appendingPathComponent("avd", isDirectory: true),
             userHome: supportRoot.appendingPathComponent("home", isDirectory: true)
         )
@@ -96,7 +95,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// App 退出时清理托管安卓模拟器（有界等待，最多 4 秒）
+    /// App 退出时存下安卓的状态并停掉模拟器（平时两三秒，最多等 10 秒）
     func shutdownManagedRuntime() {
         guard let runtime = managedAndroidRuntime else { return }
         let sem = DispatchSemaphore(value: 0)
@@ -104,7 +103,7 @@ final class AppState: ObservableObject {
             await runtime.stop()
             sem.signal()
         }
-        _ = sem.wait(timeout: .now() + 4)
+        _ = sem.wait(timeout: .now() + 10)
     }
 
     /// - Parameter resetNavigation: 启动后的后台刷新传 false：刷新完成时用户可能已在浏览站点或看直播，

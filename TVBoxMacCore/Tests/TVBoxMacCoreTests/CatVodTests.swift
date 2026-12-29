@@ -224,4 +224,44 @@ extension CatVodTests {
         XCTAssertEqual(sports, ["NBA"])
         XCTAssertEqual(films, ["电影"])
     }
+
+    // MARK: - 解析规则
+
+    /// 两份配置都有普通源：第一份排在最前但已停用，规则指向 wrong；第二份的规则指向 right
+    private func play(_ link: String, rules: [ParseRule]) async throws -> String {
+        let site = Site(key: "s", name: "源", api: "https://b.example/vod", type: 1)
+        let client = TVBoxClient(catVod: makeClient(MockHTTP()))
+        await client.loadConfigs([
+            LoadedConfig(name: "a", url: "https://a.example/c.json", config: TVBoxConfig(
+                sites: [Site(key: "x", name: "别的源", api: "https://a.example/vod", type: 1)],
+                parses: [ParseRule(name: "w", url: "https://wrong.example/?url={url}")]), enabled: false),
+            LoadedConfig(name: "b", url: "https://b.example/c.json", config: TVBoxConfig(sites: [site], parses: rules))
+        ])
+        return try await client.resolvePlayUrl(site: site, vod: Vod(vod_id: 1, vod_name: "片"),
+                                               episode: Episode(title: "1", url: link, group: "线路", index: 0))
+    }
+
+    /// 解析规则跟着源走。以前一律用列表里第一份配置的，哪怕它是停用的
+    func testSourceUsesTheParsingRulesOfItsOwnConfiguration() async throws {
+        let page = "https://video.example/play/1.html"
+        let withRule = try await play(page, rules: [ParseRule(name: "r", url: "https://right.example/?url={url}")])
+        XCTAssertEqual(withRule, "https://right.example/?url=\(page)")
+        let withoutRules = try await play(page, rules: [])
+        XCTAssertEqual(withoutRules, page)
+    }
+
+    /// 视频直链本来就能播，送去解析反而会失败
+    func testDirectLinksAreNotSentToAParsingRule() async throws {
+        let direct = "https://cdn.example/1/index.m3u8"
+        let played = try await play(direct, rules: [ParseRule(name: "r", url: "https://right.example/?url={url}")])
+        XCTAssertEqual(played, direct)
+    }
+
+    /// 真实配置的第一条规则多半是「Demo」「Parallel」这样的聚合类型，不是网址，这里用不了
+    func testRulesThatAreNotWebAddressesAreSkipped() async throws {
+        let page = "https://video.example/play/1.html"
+        let played = try await play(page, rules: [ParseRule(name: "聚合", url: "Demo", type: 3), ParseRule(name: "并发", url: "Parallel", type: 2),
+                                                  ParseRule(name: "r", url: "https://right.example/?url={url}")])
+        XCTAssertEqual(played, "https://right.example/?url=\(page)")
+    }
 }

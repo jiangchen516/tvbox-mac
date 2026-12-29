@@ -6,10 +6,9 @@
 import WebKit
 import Foundation
 
+/// 每次解析用一个新的实例：几条线路会一起查，共用一个的话会互相打断
 @MainActor
 final class WebViewParser: NSObject, WKScriptMessageHandler {
-    static let shared = WebViewParser()
-
     struct ParseError: LocalizedError {
         let message: String
         var errorDescription: String? { message }
@@ -20,21 +19,22 @@ final class WebViewParser: NSObject, WKScriptMessageHandler {
     private var continuation: CheckedContinuation<URL, Error>?
     private var timeoutWork: DispatchWorkItem?
 
-    /// 加载 jx 页面并等待真流 URL（默认 15s 超时）
+    /// 加载 jx 页面并等待真流 URL（默认 15s 超时）。用户换了一部时任务会被取消，页面也跟着停掉
     func resolve(_ pageURL: URL, timeout: TimeInterval = 15) async throws -> URL {
-        // 用户在上一部还没解析完时换了一部：以新的为准
-        finish(.failure(ParseError(message: "已换成新的网页解析")))
-        return try await withCheckedThrowingContinuation { cont in
-            continuation = cont
-            captured = nil   // 上一个页面的结果；不清掉，后续解析会一直等到超时
-            setupWebView()
-            PlayerLog.append("🌐 网页解析：\(pageURL.absoluteString.prefix(110))")
-            webView?.load(URLRequest(url: pageURL))
-            let work = DispatchWorkItem { [weak self] in
-                self?.finish(.failure(ParseError(message: "网页解析超时（\(Int(timeout))s 未捕获到视频流）")))
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                continuation = cont
+                setupWebView()
+                PlayerLog.append("🌐 网页解析：\(pageURL.absoluteString.prefix(110))")
+                webView?.load(URLRequest(url: pageURL))
+                let work = DispatchWorkItem { [weak self] in
+                    self?.finish(.failure(ParseError(message: "网页解析超时（\(Int(timeout))s 未捕获到视频流）")))
+                }
+                timeoutWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: work)
             }
-            timeoutWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: work)
+        } onCancel: {
+            Task { @MainActor in self.finish(.failure(CancellationError())) }
         }
     }
 

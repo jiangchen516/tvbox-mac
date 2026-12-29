@@ -1,7 +1,7 @@
 // LiveView.swift — 电视直播（IPTV）
 //
 // 频道列表来自配置顶层的 "lives"（在线 m3u/txt 播放列表），由 LiveClient 抓取解析。
-// 频道按分组展示；选中即播；同一频道的多条线路在失败时自动回退；
+// 频道按分组展示；选中即播；播不了时同时检查同一频道的其他线路，换到能播的那条；
 // 支持上一台/下一台、频道搜索、全屏、窗口置顶、手动刷新频道列表。
 import SwiftUI
 import TVBoxMacCore
@@ -10,9 +10,37 @@ import AVKit
 import AppKit
 import Combine
 
+/// 直播的播放器。换线路时连播放器一起换：新的已经在后台加载好了
+@MainActor
+private final class LivePlayer: ObservableObject {
+    private(set) var controller = PlayerController()
+    private var changes: AnyCancellable?
+
+    init() { follow() }
+
+    func replace(with next: PlayerController) {
+        objectWillChange.send()
+        next.player.volume = controller.player.volume
+        next.player.isMuted = controller.player.isMuted
+        controller.stop()
+        controller = next
+        follow()
+    }
+
+    private func follow() {
+        changes = controller.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+}
+
+private struct LoadedLiveLine: Sendable {
+    let index: Int
+    let player: PlayerController
+}
+
 struct LiveView: View {
     @EnvironmentObject var appState: AppState
-    @StateObject private var controller = PlayerController()
+    @StateObject private var live = LivePlayer()
+    private var controller: PlayerController { live.controller }
 
     @State private var selectedSourceID: String = ""
     @State private var genres: [LiveGenre] = []
@@ -24,8 +52,11 @@ struct LiveView: View {
     @State private var currentChannel: LiveChannel?
     @State private var urlIndex: Int = 0
     @State private var playError: String?
-    // 最近一次线路失败原因：保留到真正出画，避免 403 提示一闪而过
-    @State private var lastLineFailure: String?
+    // 正在检查其他线路的说明
+    @State private var lineNotice: String?
+    @State private var lineWatch: Task<Void, Never>?
+    @State private var lineSearch = LineSearch<LoadedLiveLine>(discard: { $0.player.stop() })
+    @State private var failedLines: [Int: Date] = [:]
     // EPG：当前频道的节目单（按频道 + 日期查，缓存 6 小时）
     @State private var epgPrograms: [EPGProgram] = []
     @State private var epgChannelID: String?
@@ -87,6 +118,7 @@ struct LiveView: View {
         .onChange(of: appState.liveSources) { _ in normalizeSourceSelection() }
         .onChange(of: source?.id) { _ in
             // 切源：停掉当前频道并清空列表，重新拉取
+            stopLineSearch()
             controller.stop()
             currentChannel = nil
             selectedChannelID = nil
@@ -108,22 +140,15 @@ struct LiveView: View {
                 withAnimation(.easeIn(duration: 0.15)) { showChannelDrawer = false }
             }
         }
-        .onChange(of: controller.currentTime) { t in
-            // 真正出画后清掉失败原因
-            if t > 0.5, lastLineFailure != nil { lastLineFailure = nil }
+        .onChange(of: controller.currentTime) { _ in
+            guard hasVideo else { return }
+            // 有画面了，不用再找别的线路。也可能是按超时处理过的慢线路，后来还是放出来了
+            if lineWatch != nil { stopLineSearch() }
+            if playError != nil { playError = nil }
         }
         .onChange(of: controller.error) { error in
             guard let error, let channel = currentChannel else { return }
-            if urlIndex + 1 < channel.urls.count {
-                let message = "线路 \(urlIndex + 1) 播放失败，尝试备用线路…"
-                lastLineFailure = "线路 \(urlIndex + 1)/\(channel.urls.count) 失败：\(error)"
-                play(channel, urlIndex: urlIndex + 1)
-                playError = message
-            } else {
-                playError = "播放失败：\(error)"
-                lastLineFailure = nil
-                PlayerLog.append("❌ 直播频道所有线路均失败: \(channel.name)")
-            }
+            Task { await lineFailed(error, channel: channel) }
         }
         .onExitCommand {
             if isFullscreen, showChannelDrawer {
@@ -154,6 +179,7 @@ struct LiveView: View {
             isFullscreen = false
         }
         .onDisappear {
+            stopLineSearch()
             controller.stop()
             hostedWindow?.level = .normal
             isAlwaysOnTop = false
@@ -343,8 +369,8 @@ struct LiveView: View {
             VStack(spacing: 0) {
                 topBar
                 Spacer()
-                if let msg = lastLineFailure, playError == nil, !controller.isPlaying {
-                    Text(msg)
+                if let lineNotice, playError == nil {
+                    Text(lineNotice)
                         .font(.caption).foregroundStyle(.orange)
                         .lineLimit(2)
                         .padding(8)
@@ -370,6 +396,7 @@ struct LiveView: View {
             }
         }
         .clipped()
+        .environment(\.colorScheme, .dark)   // 底色总是黑的：浅色模式的按钮是黑字，看不见
     }
 
     @ViewBuilder
@@ -640,20 +667,83 @@ struct LiveView: View {
 
     // MARK: - 播放
 
-    private func play(_ channel: LiveChannel, urlIndex index: Int = 0) {
+    /// - Parameter chosen: 用户用 ‹ › 自己选的线路：给足时间，播不了才找别的
+    private func play(_ channel: LiveChannel, urlIndex index: Int = 0, chosen: Bool = false) {
         guard let source else { return }
-        guard index >= 0, index < channel.urls.count,
-              let url = URL(string: channel.urls[index]) else {
-            playError = "频道「\(channel.name)」没有可用播放地址"
-            return
-        }
+        stopLineSearch()
+        failedLines = [:]
         currentChannel = channel
         urlIndex = index
         playError = nil
-        if index == 0 { lastLineFailure = nil }
+        guard index >= 0, index < channel.urls.count,
+              let url = URL(string: channel.urls[index]) else {
+            controller.stop()
+            playError = "频道「\(channel.name)」没有可用播放地址"
+            return
+        }
         controller.play(url: url, headers: source.playbackHeaders(for: channel))
         PlayerLog.append("📺 直播 \(source.name) · \(channel.group)/\(channel.name)（线路 \(index + 1)/\(channel.urls.count)）→ \(channel.urls[index].prefix(120))")
         loadEPG(for: channel)
+        if !chosen, channel.urls.count > 1 { watchForDeadLine(channel) }
+    }
+
+    /// 现在这条已经放出来了
+    private var hasVideo: Bool { controller.hasData && controller.error == nil }
+
+    /// 3 秒还没有画面，就同时检查其他线路，换到先加载好的那条。看直播要紧的是马上有画面，不像影片那样再等第一条
+    private func watchForDeadLine(_ channel: LiveChannel) {
+        lineWatch = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled, !hasVideo else { return }
+            lineNotice = "线路 \(urlIndex + 1) 还没有画面，正在同时检查其他线路…"
+            guard let found = await findOtherLine(channel), !Task.isCancelled, !hasVideo else { return }
+            switchTo(found, of: channel)
+        }
+    }
+
+    private func lineFailed(_ reason: String, channel: LiveChannel) async {
+        let index = urlIndex
+        failedLines[index] = Date()
+        if channel.urls.count > 1 {
+            lineWatch?.cancel()
+            lineNotice = "线路 \(index + 1) 播放失败，正在同时检查其他线路…"
+            let found = await findOtherLine(channel)
+            guard currentChannel?.id == channel.id, urlIndex == index, !hasVideo else { return }   // 已经换台、换线路，或者又放出来了
+            if let found { return switchTo(found, of: channel) }
+        }
+        lineNotice = nil
+        playError = (channel.urls.count > 1 ? "没有找到能播的线路。现在这条：" : "播放失败：") + reason
+        PlayerLog.append("❌ 直播频道所有线路均失败: \(channel.name)")
+    }
+
+    /// 同时检查其他线路；半分钟内失败过的不再试，否则两条都不稳定时会来回换
+    private func findOtherLine(_ channel: LiveChannel) async -> LoadedLiveLine? {
+        guard let headers = source?.playbackHeaders(for: channel) else { return nil }
+        let others = channel.urls.indices.filter { index in
+            index != urlIndex && failedLines[index].map { Date().timeIntervalSince($0) > 30 } ?? true
+        }
+        PlayerLog.append("📺 直播 \(channel.name) 线路 \(urlIndex + 1) 没有画面，同时检查其他 \(others.count) 条")
+        return await lineSearch.find(among: others, atOnce: 6, headStart: 0.5, check: { index in
+            guard let url = URL(string: channel.urls[index]) else { throw URLError(.badURL) }
+            return LoadedLiveLine(index: index, player: try await PlayerController.loaded(url, headers: headers))
+        }, onFailure: { index, _ in failedLines[index] = Date() })
+    }
+
+    private func switchTo(_ line: LoadedLiveLine, of channel: LiveChannel) {
+        lineSearch.handOver()
+        stopLineSearch()
+        failedLines[urlIndex] = Date()
+        urlIndex = line.index
+        live.replace(with: line.player)
+        controller.startLoaded()
+        PlayerLog.append("📺 直播 \(channel.name) 换到线路 \(line.index + 1)/\(channel.urls.count)")
+    }
+
+    private func stopLineSearch() {
+        lineWatch?.cancel()
+        lineWatch = nil
+        lineSearch.stop()
+        lineNotice = nil
     }
 
     /// 播放器顶栏的 ‹ › 切换同一频道的线路（换台统一在左侧列表点击）。
@@ -666,7 +756,7 @@ struct LiveView: View {
 
     private func stepLine(_ delta: Int) {
         guard let channel = currentChannel, canStepLine(delta) else { return }
-        play(channel, urlIndex: urlIndex + delta)
+        play(channel, urlIndex: urlIndex + delta, chosen: true)
     }
 
     // MARK: - 窗口

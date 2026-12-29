@@ -21,12 +21,12 @@ bash scripts/setup.sh
 - 或在终端执行 `open TVBoxMac.app` —— `open` 是 macOS 的终端命令，效果等同双击；
 - 或安装时直接 `bash scripts/setup.sh --run`，装完自动启动。
 
-`setup.sh` 会按需装齐 Android 运行时（约 1.5 GB，已装的跳过）、构建并打包，首次需要完整 Xcode。
+`setup.sh` 会按需装齐 Android 运行时（下载约 1 GB，已装的跳过）、构建并打包，首次需要完整 Xcode。
 常用参数：
 
 - `--run`：装完直接启动；
 - `--no-android`：不用 `csp_` / jar 源时跳过模拟器，构建更快；
-- `--test`：额外跑单测（241 个，全 mock、不联网）。
+- `--test`：额外跑单测（274 个，全 mock、不联网）。
 
 产物在 `TVBoxMac.app` 和 `dist/TVBoxMac.app.zip`。本机构建的 App 没有 quarantine，直接打开即可；
 只有从网上下载的 zip 才需要 `xattr -d com.apple.quarantine TVBoxMac.app`。
@@ -39,8 +39,8 @@ bash scripts/setup.sh
 | 首页 | 豆瓣推荐（正在热映 / 热门剧集 / 热门综艺 / 热门动漫 / Top250），点海报全站搜索 |
 | 浏览 | 分类 Tab、分页、下拉刷新、海报缓存 |
 | 详情 | 简介、演员、剧集列表、线路切换（胶囊可横向滚动、「‹ ›」逐条切换、本次失败线路置灰）、收藏、「全站搜索」（用这部影片的名字搜索全部启用的源，搜索词可改）；详情接口失败时提示「此源可能不可用」并给出原因、可重试 |
-| 播放 | AVPlayer（HLS/MP4，以及服务器直接返回整个 TS 文件的线路）、断点续播、倍速、源内置字幕自动加载（SRT/VTT/ASS）、外挂字幕（「字幕」菜单选文件）、下载当前集（mp4、ts / 未加密 HLS 转本地播放列表）、播放器内手动切换线路（「‹ 线路 n/m ›」，失败线路标「已失败」）、←/→ 快退快进 10 秒（Shift 30 秒）、原生全屏 Space、Esc 退出全屏、窗口置顶、单击画面暂停/播放、暂停提示 |
-| 直播 | 配置 `lives` 里的在线 m3u/txt 频道列表或内联频道；分组/搜索选台、频道台标（tvg-logo）、EPG 当前节目（点击看未来 12 小时节目单，频道名不匹配时自动尝试别名）、多线路失败自动回退、频道列表磁盘缓存（网络失败或列表突然变空时兜底）、播放器内切换线路、全屏隐藏频道栏（左边缘滑出）、置顶；m3u 的逐频道 `#EXTVLCOPT` UA/Referer 会被继承；m3u 的 `#EXTGRP` 分组会被识别 |
+| 播放 | AVPlayer（HLS/MP4，以及服务器直接返回整个 TS 文件的线路）、断点续播、放完自动播放下一集、线路播不了时同时检查其他线路并换到能播的那条、倍速、源内置字幕自动加载（SRT/VTT/ASS）、外挂字幕（「字幕」菜单选文件）、下载当前集（mp4、ts / 未加密 HLS 转本地播放列表）、播放器内手动切换线路（「‹ 线路 n/m ›」，失败线路标「已失败」）、←/→ 快退快进 10 秒（Shift 30 秒）、原生全屏 Space、Esc 退出全屏、窗口置顶、单击画面暂停/播放、暂停提示 |
+| 直播 | 配置 `lives` 里的在线 m3u/txt 频道列表或内联频道；分组/搜索选台、频道台标（tvg-logo）、EPG 当前节目（点击看未来 12 小时节目单，频道名不匹配时自动尝试别名）、线路播不了时同时检查其他线路并换到能播的那条、频道列表磁盘缓存（网络失败或列表突然变空时兜底）、播放器内切换线路、全屏隐藏频道栏（左边缘滑出）、置顶；m3u 的逐频道 `#EXTVLCOPT` UA/Referer 会被继承；m3u 的 `#EXTGRP` 分组会被识别 |
 | 容错 | 播放停滞自动重连（限 3 次，保持播放意图）、Mac 睡眠唤醒后重取流并保持暂停、模拟器启动后、以及源报错或没有内容时（每分钟最多一次）自检联网（经模拟器访问百度、QQ、Apple 官网，多数打不开而本机正常时自动重启，并把等着的请求重发一次）、点播代理流预检（死链/非播放列表 1–3 秒判定并换线，失败原因常驻提示；源没处理过的播放列表改播原站地址） |
 | 搜索 | 单站搜索 + 全站聚合搜索（并发 6、单站限时 12 秒且不含安卓启动时间、结果流式、按标题相关性过滤、汇总不可用/超时的源）、历史恢复 |
 | 历史 | 侧栏「观看历史」；**只有真正起播成功才记录**；点击记录打开信息页，播放按钮直接续播；单条删除/清空 |
@@ -78,7 +78,7 @@ bash scripts/setup.sh
 
 ```bash
 swift build -c release
-swift test                                   # 241 tests，全 mock、不联网
+swift test                                   # 274 tests，全 mock、不联网
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 bash scripts/replay-check.sh                 # 冷启动重放：搜索 + 播放，约 2 分钟，会联网
 ```
@@ -110,13 +110,19 @@ CatVod（`type=1`）和 JS Spider 源不需要它；只有 `type=3` / `csp_` 的
 | 组件 | 说明 |
 |---|---|
 | Android SDK | `platform-tools/adb`、`emulator`，默认 `~/Library/Android/sdk` |
-| 系统镜像 | `system-images;android-35;google_apis;arm64-v8a` |
-| AVD | `TVBoxMac_Runtime`（`~/Library/Application Support/TVBoxMac/managed-android-runtime/avd`） |
+| 系统镜像 | `system-images;android-30;aosp_atd;arm64-v8a`（安卓 11 精简版，没有界面和预装应用） |
+| AVD | `TVBoxMac_Light`（`~/Library/Application Support/TVBoxMac/managed-android-runtime/avd`） |
 | Bridge APK | `.build/AndroidDexBridge-release.apk`，存在时自动打进 `.app` |
 | 端口 | 模拟器 console 5556；Bridge 9978/9979；宿主机转发 19978/19979；专用 ADB 5038 |
 
 `setup.sh` 会按需下载 cmdline-tools、安装缺失组件、创建 AVD；没有 Bridge APK 时用 JDK 17 现场构建
 （`brew install openjdk@17`）。仓库不包含这些组件。
+
+模拟器只在需要时运行：第一次启动不到一分钟，以后接着上次存下的状态，一两秒就能用；5 分钟没用到就自动停掉，内存还给系统。
+运行时占 1.3–1.6 GB 内存，存下的状态约占 1 GB 磁盘。视频直接从网上播放时不需要它；有些源的视频要经它传输，那时会一直开着。
+
+从旧版本升级：以前装的 `TVBoxMac_Runtime`（安卓 15，占 3 GB 内存）仍然能用；重新运行 `bash scripts/install-android-runtime.sh`
+会换成精简版。源在安卓里保存的登录信息不会带过去，要重新登录。
 
 ### 外部网络服务
 

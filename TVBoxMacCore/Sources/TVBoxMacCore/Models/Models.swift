@@ -36,7 +36,7 @@ public enum JSONValue: Codable, Sendable, Hashable {
         let c = try decoder.singleValueContainer()
         if c.decodeNil() { self = .null }
         else if let b = try? c.decode(Bool.self) { self = .bool(b) }
-        else if let n = try? c.decode(Double.self) { self = .number(n) }
+        else if let n = try? c.decode(Double.self) { self = LenientJSON.number(n) { try? c.decode(Int.self) } }
         else if let s = try? c.decode(String.self) { self = .string(s) }
         else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
         else if let o = try? c.decode([String: JSONValue].self) { self = .object(o) }
@@ -473,6 +473,13 @@ public struct Episode: Codable, Sendable, Identifiable, Hashable {
 
     public var id: String { "\(group)#\(index)#\(url)" }
 
+    /// 放完自动接着放的那一集。只有几项、名字里都没有数字的，是同一部片的不同版本（普通话、粤语），放完就停
+    public static func following(_ index: Int, in episodes: [Episode]) -> Episode? {
+        let numbered = episodes.contains { $0.title.contains(where: \.isNumber) }
+        guard episodes.indices.contains(index + 1), numbered || episodes.count > 5 else { return nil }
+        return episodes[index + 1]
+    }
+
     /// 直连媒体地址（AVPlayer 可直接播；网页播放页需要解析，播不了）
     public var isDirectMedia: Bool {
         let low = url.lowercased()
@@ -645,12 +652,20 @@ public enum LenientJSON {
         return d
     }
 
+    /// 超过 16 位的整数放进 Double 会丢掉末尾几位，影片 id 就对不上了，所以改存成字符串
+    static func number(_ n: Double, exact: () -> Int?) -> JSONValue {
+        guard n.magnitude > 9_007_199_254_740_992, let whole = exact() else { return .number(n) }
+        return .string(String(whole))
+    }
+
     /// 任意 JSONSerialization 值 → JSONValue
     public static func json(_ any: Any) -> JSONValue {
         if any is NSNull { return .null }
         if let s = any as? String { return .string(s) }
-        if let b = any as? Bool { return .bool(b) }
-        if let n = any as? NSNumber { return .number(n.doubleValue) }
+        if let n = any as? NSNumber {   // 不能先试 as? Bool：数字 0 和 1 也会变成布尔值
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return .bool(n.boolValue) }
+            return number(n.doubleValue) { Int(exactly: n) }
+        }
         if let arr = any as? [Any] { return .array(arr.map { json($0) }) }
         if let d = any as? [String: Any] { return .object(d.mapValues { json($0) }) }
         return .null

@@ -53,7 +53,7 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Toggle("启动时预热 Android Runtime", isOn: $prewarmAndroidRuntime)
                                 .disabled(appState.managedAndroidRuntime == nil)
-                            Text("开启后，下次启动 App 时会在后台启动 Android 模拟器和 Bridge，但不读取任何站点。第一次启动仍需等待；之后首次打开 jar 源会更快。此选项会额外占用内存和 CPU。")
+                            Text("开启后，启动 App 时会在后台准备好 Android 模拟器，但不读取任何站点，首次打开 jar 源会更快。5 分钟用不着它就会自动停掉，把内存还给系统；再用时一两秒就能恢复。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             HStack(spacing: 8) {
@@ -63,7 +63,7 @@ struct SettingsView: View {
                                 .disabled(appState.runtimeRestarting || appState.managedAndroidRuntime == nil)
                                 if appState.runtimeRestarting { ProgressView().controlSize(.small) }
                             }
-                            Text("模拟器内 DNS 失效时，所有 jar 源会同时打不开；重启运行时通常可恢复。")
+                            Text("模拟器断网时，所有 jar 源会同时打不开；重启运行时通常可恢复，需要不到一分钟。")
                                 .font(.caption).foregroundStyle(.secondary)
                             if appState.managedAndroidRuntime == nil {
                                 Text("当前 App 包没有包含 Android Bridge，预热不可用。")

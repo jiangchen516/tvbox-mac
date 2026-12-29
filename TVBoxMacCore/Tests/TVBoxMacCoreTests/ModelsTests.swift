@@ -162,4 +162,32 @@ final class ModelsTests: XCTestCase {
         // 认不出来就各记各的，不能接到别的集
         XCTAssertEqual(shared([["第3集", "第2集", "第1集"], ["02", "01"]], line: 2, episode: 0), "线路2 02")
     }
+
+    /// 超过 16 位的数字 id 放进 Double 会丢掉末尾几位，详情就找不到了
+    func testLongNumericIdKeepsAllDigits() throws {
+        let vod = try JSONDecoder().decode(Vod.self, from: Data(#"{"vod_id": 1234567890123456789, "vod_name": "片"}"#.utf8))
+        XCTAssertEqual(vod.displayId, "1234567890123456789")
+        XCTAssertEqual(vod.vod_id, 1234567890123456789)
+
+        let text = JSONValue(#"{"id": 1234567890123456789, "page": 1, "score": 8.5, "ok": true}"#)
+        XCTAssertEqual(text.value(at: "id")?.stringValue, "1234567890123456789")
+        XCTAssertEqual(text.value(at: "page"), .number(1))
+        XCTAssertEqual(text.value(at: "score"), .number(8.5))
+        XCTAssertEqual(text.value(at: "ok"), .bool(true))
+    }
+
+    /// 放完自动接着放哪一集。实测 872 份真实列表没有一份是倒序的，就按列表顺序
+    func testEpisodeThatFollowsAutomatically() {
+        func next(_ titles: [String], after index: Int) -> String? {
+            Episode.following(index, in: titles.enumerated().map { Episode(title: $1, url: "u\($0)", group: "线路", index: $0) })?.title
+        }
+        XCTAssertEqual(next(["第1集", "第2集", "大结局"], after: 0), "第2集")
+        XCTAssertEqual(next(["第1集", "第2集", "大结局"], after: 1), "大结局")
+        XCTAssertNil(next(["第1集", "第2集", "大结局"], after: 2))
+        XCTAssertNil(next(["正片"], after: 0))
+        // 同一部片的不同版本，放完就停
+        XCTAssertNil(next(["普通话", "粤语"], after: 0))
+        // 很多项但没有编号的是专辑、花絮，接着放
+        XCTAssertEqual(next(["晴天", "七里香", "夜曲", "稻香", "青花瓷", "彩虹"], after: 0), "七里香")
+    }
 }

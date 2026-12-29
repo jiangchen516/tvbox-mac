@@ -296,7 +296,7 @@ public actor ManagedAndroidSpiderClient: VodFetching {
         if Self.isParseOne(response.parse), !WebViewParser.isMediaURL(rawURL) {
             PlayerLog.append("🌐 parse=1：jx 页面，走 webview 解析")
             if let page = URL(string: rawURL) {
-                let real = try await WebViewParser.shared.resolve(page)
+                let real = try await WebViewParser().resolve(page)
                 return PlayResolution(url: real.absoluteString, subtitle: nil)
             }
         }
@@ -586,7 +586,7 @@ public actor ManagedAndroidSpiderClient: VodFetching {
                let data = text.data(using: .utf8),
                let object = try? JSONSerialization.jsonObject(with: data) {
                 PlayerLog.append("Bridge← \(operation) 字符串响应(\(text.count)B) 前 400: \(String(text.prefix(400)))")
-                current = Self.jsonValue(from: object)
+                current = LenientJSON.json(object)
                 continue
             }
             break
@@ -659,20 +659,6 @@ public actor ManagedAndroidSpiderClient: VodFetching {
         } catch {
             throw ManagedAndroidSpiderError.invalidResponse("请求参数编码失败")
         }
-    }
-
-    private static func jsonValue(from value: Any) -> JSONValue {
-        if value is NSNull { return .null }
-        if let value = value as? String { return .string(value) }
-        if let value = value as? NSNumber {
-            if CFGetTypeID(value) == CFBooleanGetTypeID() { return .bool(value.boolValue) }
-            return .number(value.doubleValue)
-        }
-        if let value = value as? [Any] { return .array(value.map(jsonValue(from:))) }
-        if let value = value as? [String: Any] {
-            return .object(value.mapValues(jsonValue(from:)))
-        }
-        return .null
     }
 
     private func decodeCategoryResponse(from data: Data) throws -> CategoryResponse {
