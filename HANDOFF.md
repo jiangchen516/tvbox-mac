@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-12-30 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：282/282
+> 更新时间：2026-12-30 ｜ 分支：`main` ｜ 版本：0.5.0（2026-12-30 发布） ｜ 测试：282/282
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -303,8 +303,9 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 5. **未做**：小程序框架、网盘/登录类源、正式签名与 Release 分发。
 6. **JS Spider 范围**：只认全局的 `search_video` / `home_video` / `detail_video` / `play_video`；
    ES module 脚本（`export default`，如 drpy 类）未实现。
-7. **版本 0.5.0**：2026-12-27 已 bump，代码已推送到 main，还没打 tag，先日常使用一两天再发布。推送 `v*` tag 会自动构建并公开发布
-   （`.github/workflows/build-macos.yml`）；发布时把 CHANGELOG 里的「未发布」换成日期。上一个发布版是 `v0.4.0`。
+7. **怎么发布**：版本号在 `make-app-bundle.sh` 和 `SettingsView.swift`；把 CHANGELOG 里的「未发布」换成日期，提交后推送带说明的 tag
+   （`git tag -a v0.5.0 -m "TVBoxMac 0.5.0"`）。GitHub 会自己构建、测试并公开发布（`.github/workflows/build-macos.yml`），任何一步失败就不发布；
+   发布页的说明由 `scripts/release-notes.sh` 从 CHANGELOG 生成。不要上传本机打的 zip：里面有 Bridge（GPL-3.0），要一起提供源码才行。
 
 ---
 

@@ -29,7 +29,7 @@ bash scripts/setup.sh
 - `--test`：额外跑单测（282 个，全 mock、不联网）。
 
 产物在 `TVBoxMac.app` 和 `dist/TVBoxMac.app.zip`。本机构建的 App 没有 quarantine，直接打开即可；
-只有从网上下载的 zip 才需要 `xattr -d com.apple.quarantine TVBoxMac.app`。
+只有从网上下载的 zip 才需要 `xattr -dr com.apple.quarantine TVBoxMac.app`。
 
 ## 功能
 
