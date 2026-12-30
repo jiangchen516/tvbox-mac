@@ -44,6 +44,9 @@ struct PlayerView: View {
     @State private var lineWatch: Task<Void, Never>?
     @State private var lineSearch = LineSearch<LoadedLine>(discard: { $0.player.stop() })
     @State private var resolveTask: Task<Void, Never>?
+    // 看过一部分的先问从哪里开始：上次的位置，以及趁用户在选先去取的地址
+    @State private var lastPosition: Double?
+    @State private var earlyAddress: (asked: Date, task: Task<PlayResolution, Error>)?
     // 方向键监听：左右跳转、上下吞掉（原来会误触发暂停）
     @State private var keyMonitor: Any?
     // 外挂 SRT 字幕：解析成 cue 后按播放时间叠加显示（AVPlayer 不原生支持外挂字幕）
@@ -244,7 +247,7 @@ struct PlayerView: View {
             if isRestoringAfterWake {
                 PlayerLog.append("▶ 唤醒恢复进行中，跳过 onAppear 自动起播")
             } else {
-                startResolve()
+                startOrAsk()
             }
             if keyMonitor == nil {
                 keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
@@ -305,6 +308,7 @@ struct PlayerView: View {
 
     /// 还在解析地址、检查线路的也要停，否则有了结果会在后台播起来
     private func stopEverything() {
+        earlyAddress?.task.cancel()
         resolveTask?.cancel()
         stopLineSearch()
         controller.stop()
@@ -345,7 +349,20 @@ struct PlayerView: View {
 
     @ViewBuilder
     private var videoArea: some View {
-        if resolving {
+        if let lastPosition {
+            VStack(spacing: 18) {
+                Text("以前看过一部分，从哪里开始？").foregroundStyle(.white).font(.title3)
+                HStack(spacing: 14) {
+                    Button("从头播放") { start(at: nil) }
+                        .buttonStyle(.bordered)
+                    Button("从 \(timeString(lastPosition)) 继续播放") { start(at: lastPosition) }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                }
+                .controlSize(.large)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if resolving {
             VStack(spacing: 12) {
                 ProgressView().controlSize(.large)
                 Text("正在解析播放地址…").foregroundStyle(.white).font(.callout)
@@ -570,11 +587,12 @@ struct PlayerView: View {
     private func playFollowingEpisode() {
         guard controller.duration > 30, let next = Episode.following(currentIndex, in: episodes) else { return }
         PlayerLog.append("⏭ 放完，自动播放下一集 \(next.title)")
-        switchEpisode(next)
+        switchEpisode(next, asks: false)   // 可能没人在旁边
     }
 
-    private func switchEpisode(_ next: Episode) {
+    private func switchEpisode(_ next: Episode, asks: Bool = true) {
         keepSettings()
+        playerSession.payload?.asksWhereToStart = asks
         playerSession.payload?.failedGroups = []   // 这一集播不了的线路，下一集不一定
         onSwitchEpisode?(next)
     }
@@ -586,6 +604,7 @@ struct PlayerView: View {
         payload.isMuted = controller.player.isMuted
         payload.rate = controller.rate
         payload.alwaysOnTop = isAlwaysOnTop
+        payload.asksWhereToStart = lastPosition != nil   // 还没选就换线路，换过去接着问
         playerSession.payload = payload
     }
 
@@ -755,6 +774,27 @@ struct PlayerView: View {
         startResolve(resumeAt: position > 1 ? position : nil, recordHistory: position <= 1)
     }
 
+    /// 用户打开一集时，看过一部分的先问从哪里开始
+    private func startOrAsk() {
+        guard lastPosition == nil else { return }   // 进出全屏会再来一次，还在等用户选
+        let asks = playerSession.payload?.asksWhereToStart == true && playUrl == nil
+        playerSession.payload?.asksWhereToStart = false
+        guard asks, let position = controller.resumePosition else { return startResolve() }
+        PlayerLog.append("❓ 上次看到 \(timeString(position))，问从哪里开始")
+        lastPosition = position
+        earlyAddress = (Date(), Task { [client = appState.client, site, vod, episode] in
+            try await client.resolvePlay(site: site, vod: vod, episode: episode)
+        })
+    }
+
+    /// 用户选好了。position 为 nil 是从头放
+    private func start(at position: Double?) {
+        PlayerLog.append(position.map { "▶ 选了从 \(timeString($0)) 继续播放" } ?? "▶ 选了从头播放")
+        if position == nil { controller.forgetPosition() }
+        lastPosition = nil
+        startResolve()
+    }
+
     private func startResolve(
         resumeAt: Double? = nil,
         autoPlay: Bool = true,
@@ -786,13 +826,21 @@ struct PlayerView: View {
         }
         PlayerLog.append("▶ 开始解析：\(site.name) \(vod.vod_name) [\(episode.group)] \(episode.title)")
         if autoPlay { watchForDeadLine() }
+        // 先取好的地址放久了可能过期
+        let early = earlyAddress.flatMap { $0.asked.timeIntervalSinceNow > -60 ? $0.task : nil }
+        earlyAddress = nil
         resolveTask = Task {
             defer {
                 if !Task.isCancelled { resolving = false }
                 if resumeAt != nil { isRestoringAfterWake = false }
             }
             do {
-                let resolution = try await appState.client.resolvePlay(site: site, vod: vod, episode: episode)
+                let resolution: PlayResolution
+                if let early {
+                    resolution = try await early.value
+                } else {
+                    resolution = try await appState.client.resolvePlay(site: site, vod: vod, episode: episode)
+                }
                 let resolved = resolution.url, headers = Self.headers(for: resolution, site: site)
                 PlayerLog.append("✔ 解析完成 → \(resolved.prefix(150))")
                 guard let url = URL(string: resolved) else {

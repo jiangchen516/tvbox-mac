@@ -190,7 +190,7 @@ private struct HistoryRow: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.borderless)
-            .help("直接继续播放")
+            .help("直接播放")
             Button(action: onDelete) {
                 Image(systemName: "trash")
                     .foregroundStyle(.secondary)

@@ -62,6 +62,7 @@ struct PlayerPayload: Codable, Hashable {
     var rate: Float = 1
     var alwaysOnTop = false
     var failedGroups: [String] = []  // 已失败的线路（换线路跨重建持久，防无限循环）
+    var asksWhereToStart = true      // 看过一部分的先问从哪里开始；只在用户打开一集时问，换线路、自动接下一集不问
 }
 
 struct PlayerWindowView: View {

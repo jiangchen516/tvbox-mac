@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-12-30 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：280/280
+> 更新时间：2026-12-30 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：282/282
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -34,7 +34,7 @@ e4dda5d feat(release): v0.3.0 with changelog and tag-driven release workflow
 
 ```bash
 bash scripts/setup.sh            # 默认：装齐 SDK/AVD/Bridge + 构建 + 打包
-bash scripts/setup.sh --test     # 额外跑 280 个单测
+bash scripts/setup.sh --test     # 额外跑 282 个单测
 bash scripts/setup.sh --run      # 构建后直接运行
 bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 ```
@@ -52,7 +52,7 @@ bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 
 ```bash
 swift build -c release
-swift test                                   # 280 tests
+swift test                                   # 282 tests
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 ```
 
@@ -180,6 +180,9 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   - 续播位置按集记、不按线路记：记在第一条线路的同一集名下（`Vod.sameEpisodeOnFirstLine`：先按集名，再在集数相同时按位置），
     换线路、隔天打开别的线路都接着看；认不出是同一集的线路，在播放器里换过去时把位置抄给它。以前每条线路各记的位置打开时自动搬过来。
     离结尾不到 10 秒算看完，下次从头放。已知的例外：个别源用「线路」来分季，不同季的同名集会共用一个位置；
+  - 打开看过一部分的一集时，先问「从头播放」还是「从 24:17 继续播放」（2026-12-30，`PlayerView.startOrAsk`），选了才开始放。
+    只在用户打开一集时问：详情、历史、播放器里的「上一集/下一集」（`PlayerPayload.asksWhereToStart`，默认要问）；自动接下一集、换线路、断流重连、
+    睡眠唤醒、进出全屏都不问。问的时候先把地址取好（超过 1 分钟就重取），选完不用再等。选从头放会删掉记下的位置，否则换线路又会跳回去；
   - 放完自动播放下一集（`PlayerController.finishCount` → `playFollowingEpisode`，选集规则在 `Episode.following`）。不接着放的情况：最后一集；
     不到 30 秒的（多半是提示短片，否则会一路跳到最后一集）；只有几项又都没有编号的（同一部片的不同版本）。实测 872 份真实列表没有倒序的；
   - 换集、换线路会重建 `PlayerView`：音量、倍速、置顶经 `PlayerPayload` 传给新的播放器，全屏状态从窗口读。以后加这类状态也要一起传；
@@ -278,7 +281,7 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   和收藏才对得上。所以按记下的 id 找源要用 `enabledSites.site(withID:)`；缓存要以整个 `Site` 为键，只用 id 的话，切换配置后会
   拿到上一份的内容。
 - 源返回的数字可能超出整数范围：转整数用 `Int(exactly:)`，直接 `Int(n)` 会闪退。
-- 观看历史：点击记录打开信息页，播放按钮直接续播；支持单条删除/清空；旧记录可补图。
+- 观看历史：点击记录打开信息页，播放按钮直接播放；支持单条删除/清空；旧记录可补图。
 - 电视直播：配置 `lives` → 在线 m3u/txt 频道列表或内联 `channels` 数组；支持 `,#genre#` 分组、`#` 多线路合并、
   UTF-8/GB18030/base64 容错、频道搜索、播放器内线路切换、播不了时同时检查其他线路、全屏时频道栏隐藏（左边缘滑出）/置顶；
   判断 m3u 只看行首的 `#EXTINF`：txt 列表的网址里会混进这个词，曾让一份 6642 个频道的列表全部丢失；

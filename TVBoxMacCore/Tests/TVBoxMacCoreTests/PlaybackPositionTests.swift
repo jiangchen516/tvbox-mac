@@ -43,6 +43,28 @@ final class PlaybackPositionTests: XCTestCase {
         XCTAssertNil(saved(first))
     }
 
+    /// 看过一部分的，打开时先问从哪里开始；没看过、只看了开头几秒的直接从头放
+    func testPartlyWatchedEpisodeOffersItsPosition() {
+        let controller = PlayerController()
+        controller.setPositionKey(first)
+        XCTAssertNil(controller.resumePosition)
+        UserDefaults.standard.set(4.0, forKey: "tvboxpos.\(first)")
+        XCTAssertNil(controller.resumePosition)
+        UserDefaults.standard.set(1457.0, forKey: "tvboxpos.\(first)")
+        XCTAssertEqual(controller.resumePosition, 1457)
+    }
+
+    /// 选了从头放，换到别的线路也要从头，不能又跳到上次的位置
+    func testStartingOverForgetsThePosition() {
+        UserDefaults.standard.set(1457.0, forKey: "tvboxpos.\(first)")
+        let controller = PlayerController()
+        controller.setPositionKey(first)
+        controller.forgetPosition()
+        controller.handOverPosition(to: second)
+        XCTAssertNil(saved(first))
+        XCTAssertNil(saved(second))
+    }
+
     /// 关窗口会停两次（窗口关闭通知、视图消失），第二次不能又把片尾记下来
     func testStoppingTwiceDoesNotSaveTheEndOfAFinishedEpisode() {
         let controller = PlayerController()

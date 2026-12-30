@@ -329,7 +329,7 @@ public final class PlayerController: ObservableObject {
 
     /// 开始放已经加载好的线路；以前看过的从上次的位置接着放
     public func startLoaded() {
-        if let position = positionKey.flatMap(Self.savedPosition), position > 5 {
+        if let position = resumePosition {
             PlayerLog.append("续播 seek 到 \(PlayerLog.safeInt(position))s")
             seek(to: position)
         }
@@ -475,6 +475,16 @@ public final class PlayerController: ObservableObject {
         Self.setPosition(position, for: key)
     }
 
+    /// 上次看到哪里；没看过、看完了或只看了开头几秒是 nil
+    public var resumePosition: Double? {
+        positionKey.flatMap(Self.savedPosition).flatMap { $0 > 5 ? $0 : nil }
+    }
+
+    /// 从头放：连记下的位置一起忘掉，否则换线路又会跳回去
+    public func forgetPosition() {
+        if let positionKey { Self.setPosition(nil, for: positionKey) }
+    }
+
     private static func savedPosition(_ key: String) -> Double? {
         UserDefaults.standard.object(forKey: "tvboxpos.\(key)") as? Double
     }
@@ -586,6 +596,8 @@ public final class PlayerController {
     public init() {}
     public func play(url: URL, headers: [String: String] = [:], resumeAt: Double? = nil, autoPlay: Bool = true, retryWhilePaused: Bool = false, renew: (@Sendable () async throws -> URL)? = nil) {}
     public func setPositionKey(_ key: String, old: String? = nil) {}
+    public var resumePosition: Double? { nil }
+    public func forgetPosition() {}
     public func handOverPosition(to key: String) {}
     public func pause() {}
     public func resume() {}
