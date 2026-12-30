@@ -109,7 +109,7 @@ struct LiveView: View {
         .navigationTitle("电视直播")
         .background(WindowAccessor { window in
             hostedWindow = window
-            window?.collectionBehavior.insert(.fullScreenPrimary)
+            window?.allowFullScreen()
         })
         .onAppear {
             normalizeSourceSelection()
@@ -769,7 +769,8 @@ struct LiveView: View {
 
     private func toggleFullscreen() {
         guard let window = hostedWindow else { return }
-        window.collectionBehavior.insert(.fullScreenPrimary)
+        PlayerLog.append(isFullscreen ? "⛶ 直播请求退出全屏" : "⛶ 直播请求全屏")
+        window.allowFullScreen()
         window.makeKeyAndOrderFront(nil)
         window.toggleFullScreen(nil)
     }

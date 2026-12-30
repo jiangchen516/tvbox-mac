@@ -55,4 +55,13 @@ struct WindowAccessor: NSViewRepresentable {
         DispatchQueue.main.async { onChange(nsView.window) }
     }
 }
+
+extension NSWindow {
+    /// 允许进全屏。光加上「允许」不够：窗口置顶着关掉、再打开时，SwiftUI 会把它标成「不许全屏」，
+    /// 两个标记都在时 macOS 不理会全屏请求，也不报错
+    func allowFullScreen() {
+        let allowed = collectionBehavior.subtracting(.fullScreenNone).union(.fullScreenPrimary)
+        if collectionBehavior != allowed { collectionBehavior = allowed }
+    }
+}
 #endif

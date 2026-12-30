@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-12-30 ｜ 分支：`main` ｜ 版本：0.5.0（2026-12-30 发布） ｜ 测试：282/282
+> 更新时间：2026-12-30 ｜ 分支：`main` ｜ 版本：0.5.1（2026-12-30 发布） ｜ 测试：282/282
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -176,6 +176,9 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   - 直播 EPG：按 `lives[].epg` 的 JSON 模板（`{NAME}` + `date`）按频道查今天/明天，顶栏显示当前节目、点击弹出未来 12 小时节目单；6 小时缓存，失败静默；
   - 非 B 站 DASH 只给明确提示（AVPlayer 不支持 MPD，无通用回退）。
   - 双击全屏、Esc 退出、原生全屏 Space；图钉置顶；
+  - 全屏的陷阱（2026-12-30，macOS 27）：窗口置顶着关掉、再打开时，SwiftUI 会给它加上 `.fullScreenNone`。这时光加 `.fullScreenPrimary` 没用，
+    `toggleFullScreen` 什么也不做、也不报错，取消置顶也不会恢复。所以每次刷新和请求全屏前都用 `NSWindow.allowFullScreen()` 把它去掉。
+    请求和结果都记日志（`⛶`）。单元测试测不到真窗口，改窗口相关的代码后要照「置顶 → 关掉 → 打开另一部 → 全屏」手动走一遍；
   - 暂停恢复不误重连；播放停滞 10s 自动重取流并续播（≤3 次）；
   - 续播位置按集记、不按线路记：记在第一条线路的同一集名下（`Vod.sameEpisodeOnFirstLine`：先按集名，再在集数相同时按位置），
     换线路、隔天打开别的线路都接着看；认不出是同一集的线路，在播放器里换过去时把位置抄给它。以前每条线路各记的位置打开时自动搬过来。
@@ -303,7 +306,7 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 5. **未做**：小程序框架、网盘/登录类源、正式签名与 Release 分发。
 6. **JS Spider 范围**：只认全局的 `search_video` / `home_video` / `detail_video` / `play_video`；
    ES module 脚本（`export default`，如 drpy 类）未实现。
-7. **怎么发布**：版本号在 `make-app-bundle.sh` 和 `SettingsView.swift`；把 CHANGELOG 里的「未发布」换成日期，提交后推送带说明的 tag
+7. **怎么发布**：版本号在 `make-app-bundle.sh`、`SettingsView.swift`、`README.md`、`AGENTS.md`；把 CHANGELOG 里的「未发布」换成日期，提交后推送带说明的 tag
    （`git tag -a v0.5.0 -m "TVBoxMac 0.5.0"`）。GitHub 会自己构建、测试并公开发布（`.github/workflows/build-macos.yml`），任何一步失败就不发布；
    发布页的说明由 `scripts/release-notes.sh` 从 CHANGELOG 生成。不要上传本机打的 zip：里面有 Bridge（GPL-3.0），要一起提供源码才行。
 

@@ -137,10 +137,9 @@ struct PlayerView: View {
             if case .active = phase { showControls() }   // 鼠标移动刷新显示计时
         }
         .background(WindowAccessor { window in
+            window?.allowFullScreen()   // 窗口再打开时 SwiftUI 会改回去，所以每次刷新都看一下
             guard hostingWindow !== window else { return }   // 界面每次刷新都会来一次
             hostingWindow = window
-            // 明确标为主全屏窗口，macOS 才会为它建立独立的全屏 Space。
-            window?.collectionBehavior.insert(.fullScreenPrimary)
             // 换集会重建播放器，窗口还是原来那个：全屏时收不到「进入全屏」，置顶要重新设
             isFullscreen = window?.styleMask.contains(.fullScreen) == true
             window?.level = isAlwaysOnTop ? .floating : .normal
@@ -919,7 +918,8 @@ struct PlayerView: View {
     /// 使用系统原生全屏。macOS 会将窗口移入新 Space，而不是覆盖当前工作区。
     private func toggleFullscreen() {
         guard let win = hostingWindow else { return }
-        win.collectionBehavior.insert(.fullScreenPrimary)
+        PlayerLog.append(isFullscreen ? "⛶ 请求退出全屏" : "⛶ 请求全屏")
+        win.allowFullScreen()
         win.makeKeyAndOrderFront(nil)
         win.toggleFullScreen(nil)
     }
