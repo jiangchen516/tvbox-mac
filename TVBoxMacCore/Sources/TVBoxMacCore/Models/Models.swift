@@ -519,6 +519,16 @@ public extension Vod {
         return sameLength && list.indices.contains(episode.index) ? list[episode.index] : episode
     }
 
+    /// 另一条线路里的同一集，没有就是 nil。先按集名找：有的线路倒序，歌单的 MV 只有一部分歌有。
+    /// 叫法不同（「第1集」对「01」、「正片」对「HD」）才按位置，除非那个位置明摆着是另一集
+    func sameEpisode(as episode: Episode, onLine group: String) -> Episode? {
+        let list = episodes(group: group)
+        let candidate = list.indices.contains(episode.index) ? list[episode.index] : nil
+        if candidate?.title == episode.title { return candidate }
+        if let sameName = list.first(where: { $0.title == episode.title }) { return sameName }
+        return episodes(group: episode.group).contains { $0.title == candidate?.title } ? nil : candidate
+    }
+
     /// 取指定播放组的剧集列表
     /// vod_play_url: 组间 $$$，组内集间 #，每集 "title|url" 或 "title$url"
     /// （实测真实源两种约定都有：虎牙用 $，苹果CMS 常用 |；title 可空 → "第N集"）

@@ -26,7 +26,7 @@ bash scripts/setup.sh
 
 - `--run`：装完直接启动；
 - `--no-android`：不用 `csp_` / jar 源时跳过模拟器，构建更快；
-- `--test`：额外跑单测（274 个，全 mock、不联网）。
+- `--test`：额外跑单测（280 个，全 mock、不联网）。
 
 产物在 `TVBoxMac.app` 和 `dist/TVBoxMac.app.zip`。本机构建的 App 没有 quarantine，直接打开即可；
 只有从网上下载的 zip 才需要 `xattr -d com.apple.quarantine TVBoxMac.app`。
@@ -78,7 +78,7 @@ bash scripts/setup.sh
 
 ```bash
 swift build -c release
-swift test                                   # 274 tests，全 mock、不联网
+swift test                                   # 280 tests，全 mock、不联网
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 bash scripts/replay-check.sh                 # 冷启动重放：搜索 + 播放，约 2 分钟，会联网
 ```

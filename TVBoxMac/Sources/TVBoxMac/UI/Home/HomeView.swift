@@ -133,17 +133,12 @@ struct SiteRow: View {
     let site: Site
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: site.isSpiderSite ? "ant" : "server.rack")
-                .font(.caption)
-                .foregroundStyle(site.isSpiderSite ? .orange : .blue)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(site.name).lineLimit(1)
-                Text(site.api)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
+        VStack(alignment: .leading, spacing: 1) {
+            Text(site.name).lineLimit(1)
+            Text(site.api)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
         }
     }
 }

@@ -125,7 +125,7 @@ final class ManagedAndroidSpiderRuntimeTests: XCTestCase {
     private func fakeRuntime(in root: URL, port: Int, idleLimit: TimeInterval = 300,
                              reachable: @escaping @Sendable (URL) async -> Bool = { _ in true }) throws -> ManagedAndroidSpiderRuntime {
         for (path, body) in [
-            ("sdk/emulator/emulator", "echo \"$*\" >> '\(root.path)/launches.txt'; exec sleep 60"),
+            ("sdk/emulator/emulator", "echo $$ > '\(root.path)/pid.txt'; echo \"$*\" >> '\(root.path)/launches.txt'; exec sleep 60"),
             ("sdk/platform-tools/adb", "echo \"$*\" >> '\(root.path)/adb.txt'; case \"$*\" in *get-state) echo device;; *boot_completed) echo 1;; *'snapshot save'*) sleep 0.3; echo OK;; esac")
         ] {
             let file = root.appendingPathComponent(path)
@@ -217,6 +217,8 @@ final class ManagedAndroidSpiderRuntimeTests: XCTestCase {
             XCTAssertEqual(fake.count("install -r"), 1, "接着用时 Bridge 已经装好在运行")
             XCTAssertEqual(fake.count("date @"), 1)
             XCTAssertEqual(fake.count("ss -K -t"), 1)
+            // 不应答的服务器 7 秒就算连不上：默认要等 15–30 秒，期间别的播放请求都在后面排队
+            XCTAssertEqual(fake.count("echo 2 > /proc/sys/net/ipv4/tcp_syn_retries"), 2, "从头启动、接着用都要设")
         }
     }
 
@@ -240,6 +242,28 @@ final class ManagedAndroidSpiderRuntimeTests: XCTestCase {
         private let lock = NSLock(); private var count = 0
         func add() { lock.withLock { count += 1 } }
         var value: Int { lock.withLock { count } }
+    }
+
+    /// 模拟器停的时候会另开一个看门进程，比 App 晚退半秒：macOS 就会提示「TVBoxMac 在后台运行」
+    func testNothingOfTheEmulatorIsLeftAfterStopping() async throws {
+        try await withFake { fake in
+            let runtime = try fakeRuntime(in: fake.root, port: fake.port)
+            try await runtime.prepare()
+            let pid = try XCTUnwrap(fake.lines("pid.txt").first)
+            let script = fake.root.appendingPathComponent("sdk/emulator/helper")
+            try "while :; do sleep 0.1; done".write(to: script, atomically: true, encoding: .utf8)
+            let helpers = try [["-kill", pid, "-sleep", "20"], ["--monitor-pid=\(pid)", "--database=x"], ["-kill", "1\(pid)", "-sleep", "20"]].map { arguments in
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                process.arguments = [script.path] + arguments
+                try process.run()
+                return process
+            }
+            defer { helpers.forEach { $0.terminate() } }
+            await runtime.stop()
+            try await waitUntil { !helpers[0].isRunning && !helpers[1].isRunning }
+            XCTAssertTrue(helpers[2].isRunning, "别的模拟器的不归这里管")
+        }
     }
 
     /// Bridge 传视频的线程等不到应答的服务器时会一直等，占满以后自检也卡住，看上去像断网：

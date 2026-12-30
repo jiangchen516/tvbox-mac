@@ -129,6 +129,7 @@ public actor ManagedAndroidRuntimeController {
             "shell", "setprop",
             "debug.wm.disable_deprecated_target_sdk_dialog", "true"
         ], timeout: 8)
+        _ = try? runADB(["shell", "su 0 sh -c '\(Self.giveUpOnDeadServers)'"], timeout: 3)
         _ = try runADB(["shell", "am", "start", "-n", "com.okvideomac.dexbridge/.BridgeActivity"])
         try forwardPorts()
         try await waitForBridgeHealth()
@@ -160,10 +161,14 @@ public actor ManagedAndroidRuntimeController {
         return false
     }
 
+    /// 服务器不应答时 7 秒就算连不上（连接最多重试 2 次）。安卓默认由源自己决定等多久，常是 15–30 秒，
+    /// 期间别的播放请求都在 Bridge 里排队。实测能用的服务器最慢 3.3 秒接通，不能再短
+    private static let giveUpOnDeadServers = "echo 2 > /proc/sys/net/ipv4/tcp_syn_retries"
+
     /// 关掉安卓里所有的网络连接，约 0.1 秒；关一遍偶尔会漏，所以两遍
     public func closeConnections(settingClock: Bool = false) {
-        let clock = settingClock ? "date @\(Int(Date().timeIntervalSince1970)); " : ""
-        _ = try? runADB(["shell", "su 0 sh -c '\(clock)ss -K -t; ss -K -t'"], timeout: 3)
+        let setUp = settingClock ? "date @\(Int(Date().timeIntervalSince1970)); \(Self.giveUpOnDeadServers); " : ""
+        _ = try? runADB(["shell", "su 0 sh -c '\(setUp)ss -K -t; ss -K -t'"], timeout: 3)
     }
 
     /// 存下的状态只能配同一个 Bridge、同一版模拟器和同样的内存
@@ -224,25 +229,32 @@ public actor ManagedAndroidRuntimeController {
                 #endif
             }
         }
+        // 模拟器停的时候会另开一个看门进程（emulator -kill <pid>），比 App 晚退半秒，macOS 就会提示「TVBoxMac 在后台运行」
+        signal("KILL", to: "emulator/.*( -kill |--monitor-pid=)\(process.processIdentifier) ")
         emulatorProcess = nil
         currentStateKey = nil
     }
 
     /// App 崩溃或被强制退出时，它的模拟器会留下来：占着内存，再也没人停它
     private func terminateLeftover() {
-        func signal(_ name: String) -> Bool {   // 有这样的进程就返回 true
-            let pkill = Process()
-            pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-            pkill.arguments = ["-\(name)", "-f", " -avd \(avdName) .* -port \(consolePort) "]
-            guard (try? pkill.run()) != nil else { return false }
-            pkill.waitUntilExit()
-            return pkill.terminationStatus == 0
-        }
-        guard signal("TERM") else { return }
+        let emulator = " -avd \(avdName) .* -port \(consolePort) "
+        guard signal("TERM", to: emulator) else { return }
         PlayerLog.append("🧹 停掉上次没有正常退出的模拟器")
         let deadline = Date().addingTimeInterval(5)
-        while signal("0"), Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
-        _ = signal("KILL")
+        while signal("0", to: emulator), Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
+        _ = signal("KILL", to: emulator)
+    }
+
+    /// - Parameter pattern: 命令行里有这样内容的进程
+    /// - Returns: 有没有这样的进程
+    @discardableResult
+    private func signal(_ name: String, to pattern: String) -> Bool {
+        let pkill = Process()
+        pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        pkill.arguments = ["-\(name)", "-f", pattern]
+        guard (try? pkill.run()) != nil else { return false }
+        pkill.waitUntilExit()
+        return pkill.terminationStatus == 0
     }
 
     private func launchEmulator(continuing: Bool) throws {

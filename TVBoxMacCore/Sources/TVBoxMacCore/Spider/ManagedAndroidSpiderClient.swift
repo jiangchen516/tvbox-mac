@@ -270,7 +270,8 @@ public actor ManagedAndroidSpiderClient: VodFetching {
         var headers = response.requestHeaders
         guard var rawURL = response.bestURL else {
             let message = response.msg?.stringValue ?? ""
-            throw ManagedAndroidSpiderError.invalidResponse(message.isEmpty ? "播放响应缺少 url" : message)
+            throw ManagedAndroidSpiderError.invalidResponse(message.isEmpty
+                ? "源没有给出播放地址（可能要付费、已下架，或源用的网站打不开）" : message)
         }
         // B 站类 Spider 返回 DASH（url 是 [画质,地址,...] 数组 + application/dash+xml）。
         // AVPlayer 不支持 MPD、也不支持音视频分离的 DASH，这里改用 B 站 playurl
@@ -493,7 +494,9 @@ public actor ManagedAndroidSpiderClient: VodFetching {
     ) async throws -> Data {
         do {
             let data = try await ask(operation: operation, site: site, arguments: arguments)
-            let isEmpty = data.range(of: Data(#""list":[]"#.utf8)) != nil
+            func has(_ text: String) -> Bool { data.range(of: Data(text.utf8)) != nil }
+            // 首页只有分类、没有影片是正常的；要是真断网了，接着的浏览也是空的，那时再查
+            let isEmpty = has(#""list":[]"#) && !(operation == "categories" && has(#""class":[{"#))
             guard isEmpty, await restartedAfterLosingInternet() else { return data }
         } catch {
             // 被取消的也算：断网时有的请求一直没有应答，等到搜索限时才被取消

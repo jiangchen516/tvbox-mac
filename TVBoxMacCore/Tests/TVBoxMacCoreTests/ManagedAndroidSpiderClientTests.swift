@@ -43,16 +43,19 @@ private actor PreparedTransport: AndroidDexBridgeTransport {
 }
 
 /// 断网的模拟器，应答和真的一样：分类报错，列表是空的、不报错；重启后都有内容。
-/// hasInternet 为 true 时是模拟器正常、源自己没有内容；hangs 为 true 时断网的请求一直没有应答
+/// hasInternet 为 true 时是模拟器正常、源自己没有内容；hangs 为 true 时断网的请求一直没有应答；
+/// fixedCategories 为 true 时分类写在 jar 里，断网也照常给
 private actor CutOffTransport: AndroidDexBridgeTransport {
-    private let hasInternet: Bool, hangs: Bool
+    private let hasInternet: Bool, hangs: Bool, fixedCategories: Bool
     private(set) var requests = 0, checks = 0, restarts = 0
-    init(hasInternet: Bool = false, hangs: Bool = false) { self.hasInternet = hasInternet; self.hangs = hangs }
+    init(hasInternet: Bool = false, hangs: Bool = false, fixedCategories: Bool = false) {
+        self.hasInternet = hasInternet; self.hangs = hangs; self.fixedCategories = fixedCategories
+    }
 
     func send(_ request: AndroidDexBridgeRequest) async throws -> AndroidDexBridgeResponse {
         requests += 1
         if hangs, restarts == 0 { try await Task.sleep(nanoseconds: 60_000_000_000) }
-        if request.operation == "categories", restarts == 0 {
+        if request.operation == "categories", restarts == 0, !fixedCategories {
             return AndroidDexBridgeResponse(id: request.id, ok: false, error: "IndexOutOfBoundsException: Index 0 out of bounds for length 0")
         }
         let film: JSONValue = .object(["vod_id": .string("a"), "vod_name": .string("片")])
@@ -412,9 +415,10 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
             _ = try await client.resolvePlayUrl(site: site, vod: vod, episode: episode)
             XCTFail("应当拒绝缺少 url 的响应")
         } catch let error as ManagedAndroidSpiderError {
-            guard case .invalidResponse = error else {
+            guard case .invalidResponse(let message) = error else {
                 return XCTFail("错误类型不对: \(error)")
             }
+            XCTAssertTrue(message.contains("没有给出播放地址"), "用户看得懂的原因，不是「缺少 url」: \(message)")
         }
     }
 
@@ -482,12 +486,24 @@ final class ManagedAndroidSpiderClientTests: XCTestCase {
 
     /// 用着用着断网：打开一个源就该发现并重启，再问一次，页面照常显示内容，不用用户自己重试
     func testSourceOpenedWithoutInternetRecoversByItself() async throws {
-        let transport = CutOffTransport()
+        for fixedCategories in [false, true] {
+            let transport = CutOffTransport(fixedCategories: fixedCategories)
+            let client = ManagedAndroidSpiderClient(transport: transport)
+            let page = try await client.browse(site: Site(name: "源", api: "csp_S", type: 3), category: "电影", page: 1)
+            let restarts = await transport.restarts
+            XCTAssertEqual(restarts, 1)
+            XCTAssertEqual(page.list.map(\.vod_name), ["片"])
+        }
+    }
+
+    /// 有的源（如酷狗音乐）首页只有分类、没有内容，这很正常：不自检，否则打开它要多等一两秒
+    func testCategoriesWithoutFilmsDoNotCheckTheEmulator() async throws {
+        let transport = CutOffTransport(hasInternet: true, fixedCategories: true)
         let client = ManagedAndroidSpiderClient(transport: transport)
-        let page = try await client.browse(site: Site(name: "源", api: "csp_S", type: 3), category: "电影", page: 1)
-        let restarts = await transport.restarts
-        XCTAssertEqual(restarts, 1)
-        XCTAssertEqual(page.list.map(\.vod_name), ["片"])
+        let categories = try await client.categories(site: Site(name: "源", api: "csp_S", type: 3))
+        let checks = await transport.checks
+        XCTAssertEqual(categories, ["电影"])
+        XCTAssertEqual(checks, 0)
     }
 
     /// 搜索时断网，许多源一起失败，自检和重启期间也在继续：只重启一次（第二次会打断正在启动的模拟器），

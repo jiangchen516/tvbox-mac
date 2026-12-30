@@ -702,21 +702,21 @@ struct PlayerView: View {
         if current.group != next.group { controller.handOverPosition(to: positionKey(next)) }
     }
 
-    /// 手动选择线路：按“集在组内的位置”对应，清掉该线路的失败标记（= 重试），
+    /// 手动选择线路：放同一集（没有这一集时按位置取最近的），清掉该线路的失败标记（= 重试），
     /// 更新共享 payload 后由 PlayerWindowView 重建播放器。
     private func selectLine(_ group: String) {
         guard group != episode.group else { return }
         guard let pos = episodes.firstIndex(where: { $0.id == episode.id }) else { return }
         let list = vod.episodes(group: group)
         guard !list.isEmpty else { return }
-        let cand = list[min(pos, list.count - 1)]
+        let cand = vod.sameEpisode(as: episode, onLine: group) ?? list[min(pos, list.count - 1)]
         var failed = playerSession.payload?.failedGroups ?? []
         failed.removeAll { $0 == group }
         playerSession.payload?.failedGroups = failed
         keepPosition(for: cand)
         playerSession.payload?.episode = cand
         playerSession.payload?.episodes = list
-        PlayerLog.append("⇄ 手动切换到线路[\(group)] 第 \(min(pos, list.count - 1) + 1) 集")
+        PlayerLog.append("⇄ 手动切换到线路[\(group)] 第 \(cand.index + 1) 集")
     }
 
     /// 方向键跳转：←/→ 10 秒，Shift+←/→ 30 秒；夹在 [0, duration] 内。
@@ -890,12 +890,11 @@ struct PlayerView: View {
     /// 现在这条已经放出来了
     private var hasVideo: Bool { playUrl != nil && controller.hasData && controller.error == nil }
 
-    /// 其他线路的集数列表，按源给的顺序；没有这一集的、这次已经失败的除外
-    private var otherLines: [[Episode]] {
-        guard let position = episodes.firstIndex(where: { $0.id == episode.id }) else { return [] }
+    /// 其他线路里的这一集，按源给的顺序；没有这一集的、这次已经失败的除外
+    private var otherLines: [Episode] {
         let failed = playerSession.payload?.failedGroups ?? []
         return lineGroups.filter { $0 != episode.group && !failed.contains($0) }
-            .map { vod.episodes(group: $0) }.filter { position < $0.count }
+            .compactMap { vod.sameEpisode(as: episode, onLine: $0) }
     }
 
     /// 3 秒还没有画面，就同时检查其他线路。找到了也不急着换：现在这条确认取不到视频才马上换，
@@ -922,17 +921,16 @@ struct PlayerView: View {
 
     /// 同时检查其他线路，返回已经加载好的那条
     private func findOtherLine() async -> LoadedLine? {
-        guard let position = episodes.firstIndex(where: { $0.id == episode.id }) else { return nil }
-        return await lineSearch.find(among: otherLines, check: { [client = appState.client, preflight = appState.streamPreflight, site, vod] list in
+        await lineSearch.find(among: otherLines, check: { [client = appState.client, preflight = appState.streamPreflight, site, vod] other in
             @Sendable func address() async throws -> (url: URL, headers: [String: String], resolution: PlayResolution) {
-                try await Self.address(of: list[position], site: site, vod: vod, client: client, preflight: preflight)
+                try await Self.address(of: other, site: site, vod: vod, client: client, preflight: preflight)
             }
             let line = try await address()
             let player = try await PlayerController.loaded(line.url, headers: line.headers) { try await address().url }
-            return LoadedLine(episode: list[position], episodes: list, resolution: line.resolution, url: line.url, player: player)
-        }, onFailure: { list, error in
-            PlayerLog.append("⇄ 线路[\(list[position].group)]不能播: \(error.localizedDescription.prefix(90))")
-            markFailed(list[position].group)
+            return LoadedLine(episode: other, episodes: vod.episodes(group: other.group), resolution: line.resolution, url: line.url, player: player)
+        }, onFailure: { other, error in
+            PlayerLog.append("⇄ 线路[\(other.group)]不能播: \(error.localizedDescription.prefix(90))")
+            markFailed(other.group)
         })
     }
 
@@ -963,7 +961,8 @@ struct PlayerView: View {
     /// 现在这条播不了：换到确认能播的线路；一条都没有才报错
     /// - Parameter reason: 现在这条失败的原因
     private func tryNextLine(after reason: String) async {
-        guard lineGroups.count > 1 else {
+        let lines = lineGroups.filter { vod.sameEpisode(as: episode, onLine: $0) != nil }.count   // 有这一集的，含现在这条
+        guard lines > 1 else {
             resolveError = "无法播放：\(reason)"
             return
         }
@@ -974,7 +973,7 @@ struct PlayerView: View {
         let found = await findOtherLine()
         guard !hasVideo else { return }
         if let found { return switchTo(found) }
-        resolveError = "无法播放，\(lineGroups.count) 条线路都查过了。现在这条：\(reason)"
+        resolveError = "无法播放，\(lines) 条线路都查过了。现在这条：\(reason)"
         PlayerLog.append("❌ 所有线路均失败，停止换线路")
     }
 }

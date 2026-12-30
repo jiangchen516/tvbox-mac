@@ -145,10 +145,6 @@ final class ModelsTests: XCTestCase {
 
     /// 续播位置记在第一条线路的同一集名下，所有线路共用，换线路才能接着看
     func testSameEpisodeOnAnotherLineSharesItsPosition() {
-        func vod(_ lines: [[String]]) -> Vod {
-            Vod(vod_id: 1, vod_name: "片", vod_play_from: lines.indices.map { "线路\($0 + 1)" }.joined(separator: "$$$"),
-                vod_play_url: lines.map { $0.map { "\($0)$http://x.example/\($0)" }.joined(separator: "#") }.joined(separator: "$$$"))
-        }
         func shared(_ lines: [[String]], line: Int, episode: Int) -> String {
             let vod = vod(lines), match = vod.sameEpisodeOnFirstLine(vod.episodes(group: "线路\(line)")[episode])
             return "\(match.group) \(match.title)"
@@ -161,6 +157,29 @@ final class ModelsTests: XCTestCase {
         XCTAssertEqual(shared([["正片"], ["HD中字"]], line: 2, episode: 0), "线路1 正片")
         // 认不出来就各记各的，不能接到别的集
         XCTAssertEqual(shared([["第3集", "第2集", "第1集"], ["02", "01"]], line: 2, episode: 0), "线路2 02")
+    }
+
+    private func vod(_ lines: [[String]]) -> Vod {
+        Vod(vod_id: 1, vod_name: "片", vod_play_from: lines.indices.map { "线路\($0 + 1)" }.joined(separator: "$$$"),
+            vod_play_url: lines.map { $0.map { "\($0)$http://x.example/\($0)" }.joined(separator: "#") }.joined(separator: "$$$"))
+    }
+
+    /// 换线路要放同一集。实测酷狗的榜单 MP3 有 200 首、MV 只有其中 111 首，按位置找没有一首是对的
+    func testAnotherLinePlaysTheSameEpisode() {
+        func same(_ line1: [String], _ line2: [String], episode: Int) -> String? {
+            let vod = vod([line1, line2])
+            return vod.sameEpisode(as: vod.episodes(group: "线路1")[episode], onLine: "线路2").map { "\($0.index) \($0.title)" }
+        }
+        XCTAssertEqual(same(["晴天", "夜曲", "稻香"], ["夜曲", "稻香"], episode: 1), "0 夜曲")
+        XCTAssertNil(same(["晴天", "夜曲", "稻香"], ["夜曲", "稻香"], episode: 0), "那条线路没有这首歌，不能放成别的")
+        XCTAssertEqual(same(["第1集", "第2集", "第3集"], ["第3集", "第2集", "第1集"], episode: 0), "2 第1集")
+        XCTAssertNil(same(["第1集", "第2集", "第3集"], ["第1集", "第2集"], episode: 2), "还没更新到这一集")
+        // 叫法不同时按位置
+        XCTAssertEqual(same(["第1集", "第2集"], ["01", "02"], episode: 1), "1 02")
+        XCTAssertEqual(same(["正片"], ["HD国语", "HD粤语"], episode: 0), "0 HD国语")
+        XCTAssertEqual(same(["第1集", "第2集"], ["第1集", "大结局"], episode: 1), "1 大结局")
+        // 两季连在一起，集名重复
+        XCTAssertEqual(same(["第1集", "第2集", "第1集", "第2集"], ["第1集", "第2集", "第1集", "第2集"], episode: 2), "2 第1集")
     }
 
     /// 超过 16 位的数字 id 放进 Double 会丢掉末尾几位，详情就找不到了

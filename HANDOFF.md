@@ -1,6 +1,6 @@
 # TVBoxMac 交接文档（当前状态）
 
-> 更新时间：2026-12-29 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：274/274
+> 更新时间：2026-12-30 ｜ 分支：`main` ｜ 版本：0.5.0（未发布） ｜ 测试：280/280
 > 仓库已公开：https://github.com/jiangchen516/tvbox-mac
 > 本文件是给“新会话/新接手者”的入口；依赖细节以 `README.md` 为准。
 
@@ -34,7 +34,7 @@ e4dda5d feat(release): v0.3.0 with changelog and tag-driven release workflow
 
 ```bash
 bash scripts/setup.sh            # 默认：装齐 SDK/AVD/Bridge + 构建 + 打包
-bash scripts/setup.sh --test     # 额外跑 274 个单测
+bash scripts/setup.sh --test     # 额外跑 280 个单测
 bash scripts/setup.sh --run      # 构建后直接运行
 bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 ```
@@ -52,7 +52,7 @@ bash scripts/setup.sh --no-android  # 不用 jar 源时，只构建 App
 
 ```bash
 swift build -c release
-swift test                                   # 274 tests
+swift test                                   # 280 tests
 bash scripts/make-app-bundle.sh              # TVBoxMac.app + dist/TVBoxMac.app.zip
 ```
 
@@ -94,6 +94,8 @@ TVBoxMacCore/
   Spider/ManagedAndroidRuntimeController  模拟器/Bridge/专用 ADB(5038)
   Live/LiveParser           txt/m3u 直播频道解析（分组/多线路/GB18030/base64）
   Live/LiveClient           直播列表抓取 + TTL 缓存
+  Networking/PictureAddress  海报地址：拆出请求头、解开安卓里的代理。源给的地址什么字符都有，不能直接赋给
+                             URLComponents 的 percentEncoded… 属性：不合规时系统会终止整个程序（2026-12-29 真的发生过）
   Player/PlayerController    AVPlayer、断点、停滞重连、睡眠恢复
   Player/LineCheck           同时检查几条线路，找出真的能播的（界面侧：UI/Common/LineSearch）
   Player/BridgePlaylist      Bridge 代理 HLS：改写模拟器内部地址 + 代 AVPlayer 加载播放列表
@@ -189,6 +191,8 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
       几条一起加载不会互相拖慢（实测）；
     - 什么时候换：现在这条确认取不到视频就马上换，还没有结论的等到 7 秒，取得到、只是慢的等到 12 秒。没有别的可换时，慢的线路最多等 30 秒，
       不再 12 秒就判死。按超时处理过的线路后来又放出来时，错误提示和失败标记会自动消失；
+    - 换过去放的必须是同一集（`Vod.sameEpisode`，2026-12-30）：先按集名找，叫法不同才按位置，那条线路没有这一集就跳过。以前只按位置：
+      酷狗的榜单 MP3 有 200 首、MV 只有其中 111 首，MP3 放不了时换到的 MV 没有一首是对的；
     - 直播频道也一样（`LiveView.watchForDeadLine`，后台找线路的部分和播放器共用 `LineSearch`）。不同的地方：自动选的线路 3 秒没有画面，
       就换到先加载好的那条，不再等它（看直播要紧的是马上有画面；能播的地址 2–4 秒就有画面）；用户用 ‹ › 自己选的给足时间，播不了才换。
       最多 6 条一起查：再多，能播的几路直播会互相抢带宽，都起不来（实测同时起几十路时，能播的从 40 条降到 27 条）。有的频道有一百多个地址，30 秒查不完就算没有。
@@ -205,12 +209,14 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
   `api.bilibili.com/x/player/playurl?avid=&cid=&fnval=1` 取 mp4；播放时注入
   B 站 UA + Referer。匿名上限 360P。
 - 用着用着断网（`ManagedAndroidSpiderClient.restartedAfterLosingInternet`，2026-12-28）：源报错、没有应答或列表为空时，让模拟器自检
-  （`EmulatorNetworkCheck`，约 0.3 秒，每分钟最多一次），确实上不了网才重启运行时（10 分钟内不重复），然后把这次请求、以及这期间失败的
+  （`EmulatorNetworkCheck`，0.3–2 秒，每分钟最多一次），确实上不了网才重启运行时（10 分钟内不重复），然后把这次请求、以及这期间失败的
   其他请求重发一次。设置页有手动「重启 Android 运行时」。
   - 不能看应答猜：断网时多数源只返回空列表、不报错；而源的服务器回空内容时，jar 报的 `End of input at character 0` 又和断网时一模一样。
     以前按这类错误连续 3 次就重启：真断网时常常凑不够，某个源出问题时反而会凑够，在搜索途中白白重启。
   - 也不能靠「有别的源正常」来排除：断网可能只断一半，个别源还通。12-27 晚上「多数源同时瞬间失败」基本可以确定就是 IPv4 断了，
     当时光影一直正常；在测试模拟器里只断 IPv4，糯米、文采、荐片报的错与当晚相同，自检也判定为断网。
+  - 首页只有分类、没有影片不算空（2026-12-30）：酷狗音乐这类源本来就这样，为它自检会让用户多等一两秒。分类写在 jar 里的源断网时也这样回，
+    但接着的浏览会是空的，到那时照样自检、重启。
   - 只有域名解析失效时会晚一分钟左右才发现：安卓还记得那三个网站的地址，第一次自检会通过。
 - jar 更新（`ManagedAndroidSpiderClient.jarAddress`）：Bridge 按地址缓存 jar，而作者更新 jar 时往往只换配置里的
   `;md5;校验值`。所以把校验值接在地址的 `#` 后面当版本号（不会发给服务器，旧文件也不动）；新版本先用
@@ -239,6 +245,8 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
     Bridge 或模拟器换了版本，都会自动改成完整启动。唤醒 10 秒没有应答也一样；
   - 唤醒会把安卓的磁盘也退回到存的那一刻，所以必须每次停止都存，不能只存一次「干净」的状态，否则登录信息和下载的 jar 每次都会丢；
   - 唤醒后要拨时钟（`su 0 date @…`）：安卓的时钟停在存的那一刻；
+  - 安卓连不上的服务器 7 秒就放弃（`tcp_syn_retries` 设为 2，两种启动都设，2026-12-30）：默认由源自己决定等多久，常是 15–30 秒，期间别的
+    `play` 请求全在 Bridge 里排队，一首放不了的歌会让后面能放的也等着。不能再短：实测能用的服务器有 3.3 秒、4.3 秒才接通的；
   - 唤醒后还要关掉存之前的网络连接（`ss -K -t`）：对方早就没有了，用到它们的请求要干等十来秒。没关之前，联网自检会误判断网而重启；
   - 断网后的重启必须 `stop(saving: false)`，否则存下的还是断网的状态；
   - Bridge 传视频的 12 个线程等服务器没有时限（`BridgeServer` 的 `readTimeout(0)`）：碰到一直不应答的服务器就永远占着，占满以后
@@ -246,6 +254,8 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
     仍然不通才重启；经模拟器放过视频以后也清一次。根治要给 Bridge 加上时限并重新构建，还没做；
   - 接着用时不做启动后的联网自检（省 1 秒）；真的断网了，源一失败就会查；
   - App 崩溃或被强制退出会留下模拟器：下次启动先按设备名和端口找到它、停掉（`terminateLeftover`，日志 `🧹`），再完整启动；
+  - 模拟器停的时候会另开一个看门进程（`emulator -kill <pid> -sleep 20`），比 App 晚退半秒，macOS 就会提示「TVBoxMac 在后台运行」，
+    所以停掉模拟器以后连它一起结束。App 崩溃时没人管它，模拟器会再活二十来秒才自己退，那时仍会有这个提示；
   - 5 分钟没有请求就停（`stopWhenIdle`）。视频经模拟器传输时不停：播放器和下载任务在 `EmulatorStreams` 里登记自己用的地址；
   - 内存只有 `-lowram -qemu -m 1024` 才压得下去，`-memory` 会被模拟器自己规定的最小值盖掉。实测 Mac 多用 1.3–1.6 GB（安卓 15 是 3 GB）；
     768 MB 也能用但快满了，512 MB 起不来。活动监视器显示的数字把安卓的内存算了两遍。
@@ -317,7 +327,7 @@ docs/managed-android-runtime.md  模拟器方案与踩坑记录
 | 所有 jar 源同时打不开 | 看日志 `🌐 模拟器联网自检`；断网会自动重启运行时（约 45 秒），没有的话在设置里手动重启；或运行 `install-android-runtime.sh` 检查组件 |
 | 某个源空数据/详情空 | UI 会提示「源不可用」；该源失效或接口与配置不匹配，换源；看日志 `Bridge←` 行 |
 | jar 更新了，源还是旧的 | 看日志 `📦`：新版本下载失败或与校验值不符会继续用旧的；配置没写校验值的 jar 不会自动更新 |
-| 荐片打不开 | 2026-12-27 实测其服务器对首页、分类、详情都回 HTTP 500（搜索正常），两份配置里的都一样，只能等它恢复 |
+| 荐片打不开 | 2026-12-27 实测其服务器对首页、分类、详情都回 HTTP 500（搜索正常），两份配置里的都一样，只能等它恢复（2026-12-30 已恢复） |
 | 刚启用的配置，源全都打不开 | 看日志有没有 `open failed: EACCES`：jar 成了空文件，应当紧跟着 `📦 …重新下载`；没有的话说明重新下载也失败了 |
 | 搜索结果少 | 该源搜索重载/超时；看 `🔎 …失败` 与 `⚠️ 海报搜索 …不可用/超时` 日志；UI 结果区有不可用源汇总 |
 | 播放黑屏 | 换线路；看 `▶ play`、`item.status`、`accessLog` |
